@@ -440,6 +440,16 @@ type conntrackFlow struct {
 	Zone         string
 }
 
+// hostOf returns the address part of a `host:port` pair. The conntrack table
+// prints addresses with their port ("192.0.2.1:51234"); the aggregation keys
+// on the bare address. A value without a port is returned unchanged.
+func hostOf(s string) string {
+	if h, _, err := net.SplitHostPort(s); err == nil {
+		return h
+	}
+	return s
+}
+
 // parseConntrackTable parses the tabular conntrack output
 // (Original src / Original dst / Original bytes / ... / Protocol / State).
 func parseConntrackTable(text string) []conntrackFlow {
@@ -450,12 +460,12 @@ func parseConntrackTable(text string) []conntrackFlow {
 			continue
 		}
 		out = append(out, conntrackFlow{
-			OrigSrc:      src,
-			OrigDst:      cell(row, "original dst"),
+			OrigSrc:      hostOf(src),
+			OrigDst:      hostOf(cell(row, "original dst")),
 			OrigPackets:  parseCount(cell(row, "original packets")),
 			OrigBytes:    parseCount(cell(row, "original bytes")),
-			ReplySrc:     cell(row, "reply src"),
-			ReplyDst:     cell(row, "reply dst"),
+			ReplySrc:     hostOf(cell(row, "reply src")),
+			ReplyDst:     hostOf(cell(row, "reply dst")),
 			ReplyPackets: parseCount(cell(row, "reply packets")),
 			ReplyBytes:   parseCount(cell(row, "reply bytes")),
 			Protocol:     strings.ToLower(cell(row, "protocol")),
