@@ -1,0 +1,14 @@
+# Build output
+bin
+_out
+
+# Local data (DATA_DIR)
+data
+*.local
+
+# Local env files with router URLs/keys must never be committed
+.env
+.env.*
+
+# Stray binary from "go build ./..." in src/
+src/vyos-dashboard

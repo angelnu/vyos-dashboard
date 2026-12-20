@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VyOS Dashboard</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="dot" id="health-dot"></span>
+    <h1>VyOS Dashboard</h1>
+    <span class="sub" id="router-summary">read-only status</span>
+  </div>
+  <div class="meta">
+    <span id="state-line">loading&hellip;</span>
+    <span class="sep">|</span>
+    <span id="updated-line">last update: &ndash;</span>
+    <span class="sep">|</span>
+    <span id="countdown-line">refresh in &ndash;</span>
+  </div>
+</header>
+
+<main>
+  <section class="grid grid-wan">
+    <article class="card wan-card">
+      <h2>Active WAN</h2>
+      <div class="wan-value">
+        <span class="wan-name" id="wan-name">&ndash;</span>
+        <span class="badge" id="wan-badge">&ndash;</span>
+      </div>
+      <dl class="kv">
+        <dt>Next hop</dt><dd id="wan-nexthop">&ndash;</dd>
+        <dt>Default route</dt><dd id="wan-prefix">&ndash;</dd>
+        <dt>Interface</dt><dd id="wan-iface">&ndash;</dd>
+        <dt>Source</dt><dd id="wan-protocol">&ndash;</dd>
+        <dt>Router</dt><dd id="wan-router">&ndash;</dd>
+        <dt>Route age</dt><dd id="wan-age">&ndash;</dd>
+      </dl>
+    </article>
+
+    <article class="card">
+      <h2>Failover</h2>
+      <div class="last-switch" id="last-switch">no failover observed</div>
+      <div class="timeline" id="timeline"></div>
+      <div class="timeline-axis" id="timeline-axis"></div>
+      <table class="table compact" id="history-table">
+        <thead>
+          <tr><th>Time (UTC)</th><th>From</th><th>To</th><th>Router</th></tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </article>
+  </section>
+
+  <section>
+    <h2 class="section-title">Routers</h2>
+    <div class="grid grid-routers" id="routers"></div>
+  </section>
+
+  <section>
+    <h2 class="section-title">
+      Connected clients
+      <span class="hint" id="clients-hint"></span>
+    </h2>
+    <div class="card">
+      <table class="table" id="clients-table">
+        <thead>
+          <tr>
+            <th>IP address</th><th>Hostname</th><th>MAC</th><th>Lease</th>
+            <th class="num">Flows</th><th class="num">Orig bytes</th><th class="num">Reply bytes</th>
+            <th>Protocols</th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <span>Read-only: <code>/info</code>, <code>/retrieve</code>, <code>/show</code> &mdash; no configuration endpoint is ever called.</span>
+</footer>
+
+<script src="/static/app.js"></script>
+</body>
+</html>
