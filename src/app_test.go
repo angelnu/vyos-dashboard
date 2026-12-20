@@ -133,6 +133,10 @@ func TestLoadConfigErrors(t *testing.T) {
 		"uplinks not json":     {"VYOS_ROUTERS": `[{"url":"u","key":"k"}]`, "VYOS_UPLINKS": "198.51.100.1"},
 		"uplink without hop":   {"VYOS_ROUTERS": `[{"url":"u","key":"k"}]`, "VYOS_UPLINKS": `[{"label":"primary"}]`},
 		"duplicate next-hop":   {"VYOS_ROUTERS": `[{"url":"u","key":"k"}]`, "VYOS_UPLINKS": `[{"nextHop":"198.51.100.1"},{"nextHop":"198.51.100.1","label":"other"}]`},
+		"unknown uplink field": {"VYOS_ROUTERS": `[{"url":"u","key":"k"}]`, "VYOS_UPLINKS": `[{"nextHop":"198.51.100.1","ip":"eth1"}]`},
+		"wireguard not json":   {"VYOS_ROUTERS": `[{"url":"u","key":"k"}]`, "VYOS_WIREGUARD": "wg01"},
+		"wireguard empty name": {"VYOS_ROUTERS": `[{"url":"u","key":"k"}]`, "VYOS_WIREGUARD": `[""]`},
+		"wireguard duplicate":  {"VYOS_ROUTERS": `[{"url":"u","key":"k"}]`, "VYOS_WIREGUARD": `["wg01","wg01"]`},
 		"bad interval":         {"VYOS_ROUTERS": `[{"url":"u","key":"k"}]`, "POLL_INTERVAL": "soon"},
 		"tiny interval":        {"VYOS_ROUTERS": `[{"url":"u","key":"k"}]`, "POLL_INTERVAL": "10ms"},
 	}
@@ -140,6 +144,41 @@ func TestLoadConfigErrors(t *testing.T) {
 		if _, err := LoadConfig(func(k string) string { return env[k] }); err == nil {
 			t.Errorf("%s: expected an error", name)
 		}
+	}
+}
+
+func TestLoadConfigUplinkExtrasAndWireguard(t *testing.T) {
+	cfg, err := LoadConfig(func(k string) string {
+		switch k {
+		case "VYOS_ROUTERS":
+			return `[{"url":"https://192.0.2.1","key":"k1"}]`
+		case "VYOS_UPLINKS":
+			// The first uplink uses the defaults (pingTarget = nextHop), the
+			// second overrides everything.
+			return `[{"nextHop":"198.51.100.1","label":"primary","interface":"eth1"},` +
+				`{"nextHop":"203.0.113.1","label":"secondary","interface":"eth0.2","pingTarget":"192.0.2.9"}]`
+		case "VYOS_WIREGUARD":
+			return `["wg01"]`
+		case "DATA_DIR":
+			return "/data"
+		default:
+			return ""
+		}
+	})
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.Uplinks[0].Interface != "eth1" || cfg.Uplinks[0].PingTarget != "198.51.100.1" {
+		t.Fatalf("uplink defaults wrong: %+v", cfg.Uplinks[0])
+	}
+	if cfg.Uplinks[1].Interface != "eth0.2" || cfg.Uplinks[1].UplinkPingTarget() != "192.0.2.9" {
+		t.Fatalf("uplink override wrong: %+v", cfg.Uplinks[1])
+	}
+	if len(cfg.Wireguard) != 1 || cfg.Wireguard[0] != "wg01" {
+		t.Fatalf("wireguard config wrong: %+v", cfg.Wireguard)
+	}
+	if got, want := cfg.SampleFile(), filepath.Join(cfg.DataDir, "samples.json"); got != want {
+		t.Fatalf("SampleFile() = %q, want %q", got, want)
 	}
 }
 

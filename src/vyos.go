@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/foltik/vyos-client-go/client"
@@ -13,6 +14,9 @@ import (
 // router, so a stuck router delays its own data, never the dashboard.
 const requestTimeout = 15 * time.Second
 
+// pingCount is how many ICMP probes one latency sample sends.
+const pingCount = 3
+
 // routerClient wraps the VyOS HTTP API client of one router.
 //
 // The dashboard is STRICTLY READ-ONLY. Only these endpoints are ever called:
@@ -20,14 +24,16 @@ const requestTimeout = 15 * time.Second
 //	GET /info                          - client.Info.Get
 //	POST /retrieve (showConfig/…)      - client.Config.ShowAny / Show / ReturnValues / Exists
 //	POST /show (op-mode show)          - client.OpMode.Show
+//	POST /ping (diagnostic ping)       - client.Diagnostics.Ping
 //
 // The write endpoints of the VyOS API (/configure, /config-file,
 // /configure-section, /reboot, /poweroff, /image, /import-pki, /reset, /renew,
 // /reconnect, /generate) are deliberately never touched: the wrapper only
-// exposes the three read entry points below, and the services that would use
+// exposes the four read entry points below, and the services that would use
 // them (client.Config.Set/Delete, client.Sections, client.System,
 // client.Images, client.ContainerImages, client.OpMode.Generate/Reset/… ) are
-// never referenced.
+// never referenced. /ping sends ICMP probes only - it does not change the
+// router configuration.
 type routerClient struct {
 	name string
 	url  string
@@ -57,6 +63,48 @@ func (rc *routerClient) show(ctx context.Context, path ...string) (string, error
 	return rc.c.OpMode.Show(ctx, path)
 }
 
+// ping runs an ICMP ping to host (read-only diagnostic, `/ping`) and returns
+// the free-text output. count <= 0 lets the router use its default.
+func (rc *routerClient) ping(ctx context.Context, host string, count int) (string, error) {
+	return rc.c.Diagnostics.Ping(ctx, host, count, "")
+}
+
+// interfaceCounters reads the cumulative counters of one interface. WireGuard
+// interfaces use `show interfaces wireguard <dev>`, everything else the
+// ethernet command (`show interfaces ethernet <dev>`, which also serves VLAN
+// sub-interfaces such as eth0.2).
+func (rc *routerClient) interfaceCounters(ctx context.Context, dev string) (interfaceCounters, bool, error) {
+	kind := "ethernet"
+	if strings.HasPrefix(strings.ToLower(dev), "wg") {
+		kind = "wireguard"
+	}
+	txt, err := rc.show(ctx, "interfaces", kind, dev)
+	if err != nil {
+		return interfaceCounters{}, false, err
+	}
+	c, ok := parseInterfaceCounters(txt)
+	return c, ok, nil
+}
+
+// wireguardInterfaces lists the WireGuard interfaces (`show interfaces
+// wireguard`).
+func (rc *routerClient) wireguardInterfaces(ctx context.Context) ([]wgInterface, error) {
+	txt, err := rc.show(ctx, "interfaces", "wireguard")
+	if err != nil {
+		return nil, err
+	}
+	return parseWireguardInterfaces(txt), nil
+}
+
+// wireguardPeers counts the configured peers of one WireGuard interface.
+func (rc *routerClient) wireguardPeers(ctx context.Context, dev string) (int, error) {
+	txt, err := rc.show(ctx, "interfaces", "wireguard", dev, "peers")
+	if err != nil {
+		return 0, err
+	}
+	return countWireguardPeers(txt), nil
+}
+
 // routerSnapshot is one complete read of a router.
 type routerSnapshot struct {
 	name     string
@@ -72,6 +120,7 @@ type routerSnapshot struct {
 	ifaces []ifaceInfo
 	leases []dhcpLease
 	flows  []conntrackFlow
+	wg     []wgInterface
 }
 
 // snapshot reads everything the dashboard shows from one router. A failing
@@ -122,6 +171,19 @@ func (rc *routerClient) snapshot(ctx context.Context) routerSnapshot {
 		snap.warnings = append(snap.warnings, "show interfaces: "+err.Error())
 	} else {
 		snap.ifaces = parseInterfaces(txt)
+	}
+
+	if txt, err := rc.show(ctx, "interfaces", "wireguard"); err != nil {
+		snap.warnings = append(snap.warnings, "show interfaces wireguard: "+err.Error())
+	} else {
+		snap.wg = parseWireguardInterfaces(txt)
+		for i := range snap.wg {
+			if n, err := rc.wireguardPeers(ctx, snap.wg[i].Name); err != nil {
+				snap.warnings = append(snap.warnings, "show interfaces wireguard "+snap.wg[i].Name+" peers: "+err.Error())
+			} else {
+				snap.wg[i].Peers = n
+			}
+		}
 	}
 
 	return snap

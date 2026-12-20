@@ -54,6 +54,48 @@
     </article>
   </section>
 
+  <section class="grid grid-wan">
+    <article class="card">
+      <h2>WAN throughput</h2>
+      <div class="card-head">
+        <div class="legend" id="throughput-legend"></div>
+        <div class="range-selector" id="throughput-range">
+          <button type="button" data-range="1h" class="active">1h</button>
+          <button type="button" data-range="24h">24h</button>
+          <button type="button" data-range="30d">30d</button>
+        </div>
+      </div>
+      <div class="chart" id="throughput-chart">
+        <div class="empty">waiting for samples&hellip;</div>
+      </div>
+    </article>
+
+    <article class="card">
+      <h2>Latency</h2>
+      <table class="table compact" id="latency-table">
+        <thead>
+          <tr><th>Uplink</th><th>Target</th><th class="num">RTT avg</th><th class="num">Loss</th><th>recent</th></tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </article>
+  </section>
+
+  <section>
+    <h2 class="section-title">Tunnels</h2>
+    <div class="card">
+      <table class="table" id="tunnels-table">
+        <thead>
+          <tr>
+            <th>Interface</th><th>State</th><th class="num">Peers</th>
+            <th class="num">RX</th><th class="num">TX</th><th>Description</th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+
   <section>
     <h2 class="section-title">Routers</h2>
     <div class="grid grid-routers" id="routers"></div>
@@ -68,8 +110,11 @@
       <table class="table" id="clients-table">
         <thead>
           <tr>
-            <th>IP address</th><th>Hostname</th><th>MAC</th><th>Lease</th>
-            <th class="num">Flows</th><th class="num">Orig bytes</th><th class="num">Reply bytes</th>
+            <th data-sort="ip">IP address</th><th data-sort="hostname">Hostname</th>
+            <th data-sort="mac">MAC</th><th data-sort="lease">Lease</th>
+            <th class="num" data-sort="flows">Flows</th>
+            <th class="num" data-sort="orig">Orig bytes</th>
+            <th class="num" data-sort="reply">Reply bytes</th>
             <th>Protocols</th>
           </tr>
         </thead>
@@ -80,7 +125,7 @@
 </main>
 
 <footer>
-  <span>Read-only: <code>/info</code>, <code>/retrieve</code>, <code>/show</code> &mdash; no configuration endpoint is ever called.</span>
+  <span>Read-only: <code>/info</code>, <code>/retrieve</code>, <code>/show</code>, <code>/ping</code> &mdash; no configuration endpoint is ever called.</span>
 </footer>
 
 <script src="/static/app.js"></script>

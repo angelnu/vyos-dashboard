@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -38,10 +39,25 @@ func main() {
 		log.Printf("no uplinks configured: uplinks are labelled by their next-hop address")
 	}
 	for _, u := range cfg.Uplinks {
-		log.Printf("uplink %s: next-hop %s", u.Label, u.NextHop)
+		detail := "next-hop " + u.NextHop
+		if u.Interface != "" {
+			detail += ", interface " + u.Interface
+		}
+		if u.PingTarget != u.NextHop {
+			detail += ", ping " + u.PingTarget
+		}
+		log.Printf("uplink %s: %s", u.Label, detail)
+	}
+	if len(cfg.Wireguard) > 0 {
+		log.Printf("wireguard interfaces: %s", strings.Join(cfg.Wireguard, ", "))
+	} else {
+		log.Printf("no wireguard interfaces configured: auto-detecting from show interfaces wireguard")
 	}
 	if file := cfg.DataFile(); file != "" {
 		log.Printf("failover history file: %s", file)
+	}
+	if file := cfg.SampleFile(); file != "" {
+		log.Printf("throughput/latency sample file: %s", file)
 	}
 
 	app.Start(ctx)

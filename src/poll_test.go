@@ -5,13 +5,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 )
 
 // fakeRouter implements just enough of the VyOS HTTP API to drive the
-// dashboard: GET /info and POST /show. Any other endpoint - in particular every
-// write endpoint - fails the test, which makes this an executable guard for the
-// read-only promise of the dashboard.
+// dashboard: GET /info, POST /show and POST /ping. Any other endpoint - in
+// particular every write endpoint - fails the test, which makes this an
+// executable guard for the read-only promise of the dashboard.
 type fakeRouter struct {
 	t         *testing.T
 	version   string
@@ -20,14 +21,32 @@ type fakeRouter struct {
 	routes    string
 	leases    string
 	conntrack string
+	wireguard string
+	counters  string // answered for any "interfaces ethernet|wireguard <dev>"
+	peers     string // answered for any "interfaces wireguard <dev> peers"
+	pingOut   string
 	key       string
-	paths     []string
+
+	mutex sync.Mutex // guards the mutable fields and the recorded paths
+	extra map[string]string
+
+	paths []string
+	pings []string
+}
+
+// setCounters replaces the counters answered for interface commands.
+func (f *fakeRouter) setCounters(counters string) {
+	f.mutex.Lock()
+	defer f.mutex.Unlock()
+	f.counters = counters
 }
 
 func (f *fakeRouter) handler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		f.mutex.Lock()
+		defer f.mutex.Unlock()
 		f.paths = append(f.paths, r.URL.Path)
-		if r.URL.Path != "/info" && r.URL.Path != "/show" {
+		if r.URL.Path != "/info" && r.URL.Path != "/show" && r.URL.Path != "/ping" {
 			f.t.Errorf("read-only violation: the dashboard called %s", r.URL.Path)
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
@@ -39,6 +58,22 @@ func (f *fakeRouter) handler() http.HandlerFunc {
 		if got := r.PostFormValue("key"); got != f.key {
 			f.t.Errorf("api key not sent: got %q", got)
 		}
+		if r.URL.Path == "/ping" {
+			var req struct {
+				Op   string `json:"op"`
+				Host string `json:"host"`
+			}
+			if err := json.Unmarshal([]byte(r.PostFormValue("data")), &req); err != nil {
+				f.t.Errorf("malformed ping payload %q: %v", r.PostFormValue("data"), err)
+			}
+			if req.Op != "ping" {
+				f.t.Errorf("unexpected ping op %q", req.Op)
+			}
+			f.pings = append(f.pings, req.Host)
+			writeEnvelope(f.t, w, f.pingOut)
+			return
+		}
+
 		var req struct {
 			Op   string   `json:"op"`
 			Path []string `json:"path"`
@@ -56,7 +91,23 @@ func (f *fakeRouter) handler() http.HandlerFunc {
 			"dhcp server leases":   f.leases,
 			"conntrack table ipv4": f.conntrack,
 			"interfaces":           showInterfaces,
+			"interfaces wireguard": f.wireguard,
 		}[cmd]
+		if !ok {
+			out, ok = f.extra[cmd]
+		}
+		if !ok {
+			// Generic interface counters and peers, so a config with
+			// interfaces does not need a fixture per device.
+			switch {
+			case strings.HasPrefix(cmd, "interfaces ethernet "):
+				out, ok = f.counters, true
+			case strings.HasPrefix(cmd, "interfaces wireguard ") && strings.HasSuffix(cmd, " peers"):
+				out, ok = f.peers, true
+			case strings.HasPrefix(cmd, "interfaces wireguard "):
+				out, ok = f.counters, true
+			}
+		}
 		if !ok {
 			f.t.Errorf("unexpected show command: %q", cmd)
 		}
@@ -189,13 +240,13 @@ func TestPollOnceEndToEnd(t *testing.T) {
 		t.Fatalf("expected 3 flows on the first router, got %d", prim.Flows)
 	}
 
-	// The read-only promise: only /info and /show were ever called.
+	// The read-only promise: only /info, /show and /ping were ever called.
 	for _, f := range []*fakeRouter{first, second} {
 		if len(f.paths) == 0 {
 			t.Fatal("no request recorded")
 		}
 		for _, p := range f.paths {
-			if p != "/info" && p != "/show" {
+			if p != "/info" && p != "/show" && p != "/ping" {
 				t.Fatalf("unexpected endpoint called: %s", p)
 			}
 		}

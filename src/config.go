@@ -36,6 +36,13 @@ type Uplink struct {
 	NextHop string `json:"nextHop"`
 	// Label is shown in the dashboard. It defaults to the next-hop address.
 	Label string `json:"label"`
+	// Interface is the local device whose rx/tx counters are sampled for the
+	// throughput graph (e.g. "eth1" or "eth0.2"). Optional: without it the
+	// uplink still shows its state, but no throughput series is recorded.
+	Interface string `json:"interface"`
+	// PingTarget is the host pinged for the latency series. It defaults to
+	// NextHop (the next-hop always answers and adds no internet dependency).
+	PingTarget string `json:"pingTarget"`
 }
 
 // Config is the complete runtime configuration of the dashboard. Everything is
@@ -49,11 +56,17 @@ type Config struct {
 	// next-hop address.
 	Uplinks []Uplink
 
+	// Wireguard is optional. It lists the WireGuard interfaces to report in
+	// the tunnels panel. When it is empty the interfaces are auto-detected
+	// from `show interfaces wireguard`.
+	Wireguard []string
+
 	PollInterval time.Duration
 	ListenAddr   string
 
 	// DataDir is optional. When set, the failover history is persisted to
-	// <DataDir>/failover-history.json and reloaded on start.
+	// <DataDir>/failover-history.json and the throughput/latency samples to
+	// <DataDir>/samples.json, both reloaded on start.
 	DataDir string
 }
 
@@ -79,6 +92,15 @@ func (c Config) UplinkLabel(nextHop string) string {
 	return unknownLabel + " " + nextHop
 }
 
+// UplinkPingTarget returns the host to ping for the latency series of an
+// uplink: the explicit pingTarget when set, the next-hop otherwise.
+func (u Uplink) UplinkPingTarget() string {
+	if u.PingTarget != "" {
+		return u.PingTarget
+	}
+	return u.NextHop
+}
+
 // DataFile returns the path of the persisted failover history, or "" when no
 // DATA_DIR is configured.
 func (c Config) DataFile() string {
@@ -86,6 +108,15 @@ func (c Config) DataFile() string {
 		return ""
 	}
 	return strings.TrimRight(c.DataDir, "/") + "/failover-history.json"
+}
+
+// SampleFile returns the path of the persisted throughput/latency samples, or
+// "" when no DATA_DIR is configured.
+func (c Config) SampleFile() string {
+	if c.DataDir == "" {
+		return ""
+	}
+	return strings.TrimRight(c.DataDir, "/") + "/samples.json"
 }
 
 // LoadConfig builds the configuration from an environment lookup function
@@ -129,17 +160,43 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 		u := &cfg.Uplinks[i]
 		u.NextHop = strings.TrimSpace(u.NextHop)
 		u.Label = strings.TrimSpace(u.Label)
+		u.Interface = strings.TrimSpace(u.Interface)
+		u.PingTarget = strings.TrimSpace(u.PingTarget)
 		if u.NextHop == "" {
 			return Config{}, fmt.Errorf("VYOS_UPLINKS[%d]: \"nextHop\" is required", i)
 		}
 		if u.Label == "" {
 			u.Label = u.NextHop
 		}
+		if u.PingTarget == "" {
+			u.PingTarget = u.NextHop
+		}
 		if seenUplink[u.NextHop] {
 			return Config{}, fmt.Errorf("VYOS_UPLINKS: next-hop %s is listed twice", u.NextHop)
 		}
 		seenUplink[u.NextHop] = true
 	}
+
+	if _, err := jsonEnv(getenv, "VYOS_WIREGUARD", &cfg.Wireguard); err != nil {
+		return Config{}, err
+	}
+	if cfg.Wireguard == nil {
+		cfg.Wireguard = []string{}
+	}
+	seenWg := map[string]bool{}
+	wg := cfg.Wireguard[:0]
+	for i, name := range cfg.Wireguard {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return Config{}, fmt.Errorf("VYOS_WIREGUARD[%d]: interface name must not be empty", i)
+		}
+		if seenWg[name] {
+			return Config{}, fmt.Errorf("VYOS_WIREGUARD: interface %s is listed twice", name)
+		}
+		seenWg[name] = true
+		wg = append(wg, name)
+	}
+	cfg.Wireguard = wg
 
 	cfg.ListenAddr = envOrDefault(getenv, "LISTEN_ADDR", defaultListenAddr)
 	cfg.DataDir = strings.TrimRight(strings.TrimSpace(getenv("DATA_DIR")), "/")

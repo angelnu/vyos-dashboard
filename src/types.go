@@ -21,6 +21,8 @@ type StatusResponse struct {
 	Clients        []ClientView  `json:"clients"`
 	BytesAccounted bool          `json:"bytesAccounted"`
 	Routers        []RouterView  `json:"routers"`
+	Latency        []LatencyView `json:"latency"`
+	Tunnels        []TunnelView  `json:"tunnels"`
 	Errors         []string      `json:"errors,omitempty"`
 }
 
@@ -102,6 +104,59 @@ type ClientView struct {
 type ProtoCount struct {
 	Protocol string `json:"protocol"`
 	Count    int    `json:"count"`
+}
+
+// LatencyView is the current latency of one uplink plus the history used for
+// its sparkline.
+type LatencyView struct {
+	Label    string         `json:"label"`
+	Target   string         `json:"target"`
+	RttMsAvg float64        `json:"rttMsAvg"`
+	LossPct  float64        `json:"lossPct"`
+	History  []LatencyPoint `json:"history"`
+}
+
+// LatencyPoint is one latency sample (round-trip time average and packet loss).
+type LatencyPoint struct {
+	Time     time.Time `json:"t"`
+	RttMsAvg float64   `json:"rttMsAvg"`
+	LossPct  float64   `json:"lossPct"`
+}
+
+// TunnelView is one WireGuard tunnel interface.
+type TunnelView struct {
+	Name        string  `json:"name"`
+	Up          bool    `json:"up"`
+	Peers       int     `json:"peers"`
+	RxBps       float64 `json:"rxBps"`
+	TxBps       float64 `json:"txBps"`
+	State       string  `json:"state,omitempty"`
+	Description string  `json:"description,omitempty"`
+}
+
+// ThroughputResponse is the complete answer of GET /api/throughput.
+type ThroughputResponse struct {
+	Range       string             `json:"range"`
+	GeneratedAt time.Time          `json:"generatedAt"`
+	Series      []ThroughputSeries `json:"series"`
+}
+
+// ThroughputSeries is one labelled time series: an uplink or a tunnel. Kind is
+// "uplink" or "tunnel".
+type ThroughputSeries struct {
+	Key    string   `json:"key"`
+	Label  string   `json:"label"`
+	Kind   string   `json:"kind"`
+	Points []Sample `json:"points"`
+}
+
+// Sample is one throughput sample. RxBps/TxBps are rates in BYTES per second,
+// computed from the delta of the interface's cumulative byte counters between
+// two polls.
+type Sample struct {
+	Time  time.Time `json:"t"`
+	RxBps float64   `json:"rxBps"`
+	TxBps float64   `json:"txBps"`
 }
 
 // historyFile is the on-disk format of the persisted failover history.

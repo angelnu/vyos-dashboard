@@ -29,11 +29,21 @@ type App struct {
 	ready      bool
 	history    []SwitchEvent
 	currentWan string
+
+	// samples is the throughput history per series key, latency the ping
+	// history per uplink label; lastPing throttles the latency polling.
+	samples  map[string]*sampleSeries
+	latency  map[string]*latencySeries
+	lastPing time.Time
 }
 
 // NewApp builds the application from the configuration.
 func NewApp(cfg Config) (*App, error) {
-	a := &App{cfg: cfg}
+	a := &App{
+		cfg:     cfg,
+		samples: map[string]*sampleSeries{},
+		latency: map[string]*latencySeries{},
+	}
 	for _, r := range cfg.Routers {
 		a.routers = append(a.routers, newRouterClient(r.Name, r.URL, r.Key))
 	}
@@ -43,6 +53,11 @@ func NewApp(cfg Config) (*App, error) {
 	if file := cfg.DataFile(); file != "" {
 		if err := a.loadHistory(file); err != nil {
 			log.Printf("could not load failover history from %s: %v", file, err)
+		}
+	}
+	if file := cfg.SampleFile(); file != "" {
+		if err := a.loadSamples(file); err != nil {
+			log.Printf("could not load samples from %s: %v", file, err)
 		}
 	}
 	return a, nil
@@ -69,7 +84,8 @@ func (a *App) Start(ctx context.Context) {
 }
 
 // pollOnce reads all routers (in parallel - they are independent HTTP APIs) and
-// replaces the published status.
+// replaces the published status. It also samples the throughput counters and,
+// at their own cadence, the uplink latency.
 func (a *App) pollOnce(ctx context.Context) {
 	snaps := make([]routerSnapshot, len(a.routers))
 	var wg sync.WaitGroup
@@ -82,12 +98,55 @@ func (a *App) pollOnce(ctx context.Context) {
 	}
 	wg.Wait()
 
-	status := a.buildStatus(snaps, time.Now().UTC())
+	now := time.Now().UTC()
+	status := a.buildStatus(snaps, now)
+
+	// Throughput and latency are read from the router that carries the traffic
+	// (the VRRP MASTER), so the counters are coherent across polls.
+	active := a.activeRouter(snaps, status)
+	targets := a.counterTargets(status.Tunnels)
+	rates := a.sampleThroughput(ctx, active, targets, now)
+	for i := range status.Tunnels {
+		if rate, ok := rates["tunnel:"+status.Tunnels[i].Name]; ok {
+			status.Tunnels[i].RxBps = rate.RxBps
+			status.Tunnels[i].TxBps = rate.TxBps
+		}
+	}
+	status.Latency = a.sampleLatency(ctx, active, now)
+	if len(targets) > 0 {
+		a.saveSamples()
+	}
 
 	a.mu.Lock()
 	a.latest = &status
 	a.ready = true
 	a.mu.Unlock()
+}
+
+// activeRouter returns the client of the router that carries the traffic: the
+// MASTER router of the active WAN, else the first router that answered.
+func (a *App) activeRouter(snaps []routerSnapshot, status StatusResponse) *routerClient {
+	byName := func(name string) *routerClient {
+		for _, rc := range a.routers {
+			if rc.name == name {
+				return rc
+			}
+		}
+		return nil
+	}
+	if status.ActiveWan != nil {
+		if rc := byName(status.ActiveWan.Router); rc != nil {
+			return rc
+		}
+	}
+	for _, snap := range snaps {
+		if snap.ok {
+			if rc := byName(snap.name); rc != nil {
+				return rc
+			}
+		}
+	}
+	return nil
 }
 
 // Snapshot returns the last status (nil before the first poll completed).
@@ -133,6 +192,8 @@ func (a *App) buildStatus(snaps []routerSnapshot, now time.Time) StatusResponse 
 	if status.ActiveWan != nil {
 		a.observeWan(status.ActiveWan, now)
 	}
+	status.Tunnels = a.tunnelViews(snaps, status.ActiveWan)
+	status.Latency = []LatencyView{}
 	status.History = a.historyCopy()
 	// lastSwitch is the newest real failover - the initial observation of a
 	// freshly started dashboard is not one.
@@ -168,6 +229,67 @@ func activeWan(routers []RouterView) *WanState {
 
 func isMaster(vrrp string) bool {
 	return strings.EqualFold(strings.TrimSpace(vrrp), "master")
+}
+
+// tunnelViews reports the WireGuard tunnels. The interface list comes from
+// VYOS_WIREGUARD when it is configured, and from the `show interfaces
+// wireguard` table of the traffic-carrying router otherwise. State, peers and
+// description come from the first router that lists the interface.
+func (a *App) tunnelViews(snaps []routerSnapshot, active *WanState) []TunnelView {
+	state := map[string]wgInterface{}
+	for _, snap := range snaps {
+		for _, w := range snap.wg {
+			if _, ok := state[w.Name]; !ok {
+				state[w.Name] = w
+			}
+		}
+	}
+
+	names := a.cfg.Wireguard
+	if len(names) == 0 {
+		preferred := ""
+		if active != nil {
+			preferred = active.Router
+		}
+		names = detectedWireguard(snaps, preferred)
+	}
+
+	out := make([]TunnelView, 0, len(names))
+	for _, name := range names {
+		view := TunnelView{Name: name}
+		if w, ok := state[name]; ok {
+			view.Up = w.Up
+			view.State = w.State
+			view.Description = w.Description
+			view.Peers = w.Peers
+		}
+		out = append(out, view)
+	}
+	return out
+}
+
+// detectedWireguard lists the WireGuard interfaces reported by the preferred
+// router (normally the MASTER), falling back to the first router that reports
+// any.
+func detectedWireguard(snaps []routerSnapshot, preferred string) []string {
+	pick := func(snap routerSnapshot) []string {
+		names := make([]string, 0, len(snap.wg))
+		for _, w := range snap.wg {
+			names = append(names, w.Name)
+		}
+		return names
+	}
+	for _, snap := range snaps {
+		if snap.name == preferred && len(snap.wg) > 0 {
+			return pick(snap)
+		}
+	}
+	for _, snap := range snaps {
+		if len(snap.wg) > 0 {
+			return pick(snap)
+		}
+	}
+	return nil
 }
 
 // routerView renders one router snapshot.

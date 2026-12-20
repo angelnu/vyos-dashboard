@@ -114,3 +114,31 @@ footer code { font-family: var(--mono); color: var(--text); background: var(--pa
 
 .ifaces { margin-top: 14px; }
 .lo { color: var(--muted); }
+
+/* --- Throughput chart / range selector / legend --- */
+.card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; flex-wrap: wrap; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--muted); }
+.legend .item { display: flex; align-items: center; gap: 6px; }
+.legend .swatch { width: 18px; height: 0; border-top: 3px solid currentColor; border-radius: 2px; }
+.legend .swatch.dashed { border-top-style: dashed; opacity: .75; }
+
+.range-selector { display: flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+.range-selector button { background: transparent; color: var(--muted); border: none; border-left: 1px solid var(--border); padding: 4px 12px; font: inherit; font-size: 12px; cursor: pointer; }
+.range-selector button:first-child { border-left: none; }
+.range-selector button:hover { color: var(--text); }
+.range-selector button.active { background: var(--panel-2); color: var(--text); }
+
+.chart { position: relative; width: 100%; min-height: 220px; }
+.chart svg { display: block; width: 100%; height: 220px; }
+.chart .empty { color: var(--muted); font-size: 13px; padding: 24px 0; }
+.chart svg text { fill: var(--muted); font-size: 10px; font-family: var(--mono); }
+.chart svg .grid { stroke: var(--border); stroke-width: 1; }
+.chart svg .axis { stroke: var(--border); stroke-width: 1; }
+
+/* --- Sortable table headers --- */
+.table th.sortable { cursor: pointer; user-select: none; }
+.table th.sortable:hover { color: var(--text); }
+.table th.sorted-asc::after { content: " \25B2"; font-size: 9px; }
+.table th.sorted-desc::after { content: " \25BC"; font-size: 9px; }
+
+.spark { display: inline-block; vertical-align: middle; }

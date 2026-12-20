@@ -841,3 +841,142 @@ func protoList(counts map[string]int) []ProtoCount {
 	})
 	return out
 }
+
+// ---------------------------------------------------------------------------
+// Per-interface counters (`show interfaces ethernet|wireguard <dev>`)
+//
+// The output is one interface block: a "RX:  bytes packets ..." header line
+// followed by the counter values, then a "TX:" header and its values. Only the
+// byte and packet counters are needed, so the parser simply takes the first
+// numeric line after each header.
+// ---------------------------------------------------------------------------
+
+// interfaceCounters holds the cumulative counters of one interface.
+type interfaceCounters struct {
+	RxBytes   int64
+	RxPackets int64
+	TxBytes   int64
+	TxPackets int64
+}
+
+// parseInterfaceCounters extracts the cumulative RX/TX byte and packet counters
+// from a `show interfaces <type> <dev>` block. ok is false when no counter line
+// was found (e.g. the interface does not exist).
+func parseInterfaceCounters(text string) (interfaceCounters, bool) {
+	var c interfaceCounters
+	var rxSeen, txSeen, ok bool
+	lines := splitLines(text)
+	for i := 0; i < len(lines); i++ {
+		t := strings.TrimSpace(lines[i])
+		var into *int64
+		var intoPkts *int64
+		switch {
+		case strings.HasPrefix(t, "RX:"):
+			into, intoPkts = &c.RxBytes, &c.RxPackets
+			rxSeen = true
+		case strings.HasPrefix(t, "TX:"):
+			into, intoPkts = &c.TxBytes, &c.TxPackets
+			txSeen = true
+		default:
+			continue
+		}
+		for j := i + 1; j < len(lines); j++ {
+			f := strings.Fields(lines[j])
+			if len(f) == 0 {
+				continue
+			}
+			// The counter line is all numbers; stop at a non-numeric line.
+			if _, err := strconv.ParseInt(strings.ReplaceAll(f[0], ",", ""), 10, 64); err != nil {
+				break
+			}
+			*into = parseCount(f[0])
+			if len(f) > 1 {
+				*intoPkts = parseCount(f[1])
+			}
+			ok = true
+			break
+		}
+	}
+	if !rxSeen || !txSeen {
+		return c, false
+	}
+	return c, ok
+}
+
+// ---------------------------------------------------------------------------
+// WireGuard interfaces (`show interfaces wireguard`)
+// ---------------------------------------------------------------------------
+
+// wgInterface is one WireGuard interface from the summary table.
+type wgInterface struct {
+	Name        string
+	Address     string
+	State       string // "u/u", "d/d", ...
+	Description string
+	Up          bool
+	Peers       int // configured peer count (`... <if> peers`)
+}
+
+// parseWireguardInterfaces parses the `show interfaces wireguard` table
+// (Interface / IP Address / S/L / Description).
+func parseWireguardInterfaces(text string) []wgInterface {
+	var out []wgInterface
+	for _, row := range parseTable(text).rows {
+		name := cell(row, "interface", "ifname", "name")
+		if name == "" {
+			continue
+		}
+		sl := cell(row, "s/l", "state/link")
+		admin, link, _ := strings.Cut(sl, "/")
+		out = append(out, wgInterface{
+			Name:        name,
+			Address:     cell(row, "ip address", "address"),
+			State:       sl,
+			Description: cell(row, "description"),
+			Up:          strings.EqualFold(admin, "u") && strings.EqualFold(link, "u"),
+		})
+	}
+	return out
+}
+
+// countWireguardPeers counts the configured peer public keys printed by
+// `show interfaces wireguard <if> peers` (one key per line). Only lines that
+// look like a base64 WireGuard key are counted, so a stray header or banner is
+// ignored.
+func countWireguardPeers(text string) int {
+	n := 0
+	for _, line := range splitLines(text) {
+		t := strings.TrimSpace(line)
+		if len(t) >= 40 && strings.Contains(t, "=") {
+			n++
+		}
+	}
+	return n
+}
+
+// ---------------------------------------------------------------------------
+// Ping (`/ping`)
+// ---------------------------------------------------------------------------
+
+var (
+	pingRttRe  = regexp.MustCompile(`rtt min/avg/max/(?:mdev|stddev) = [\d.]+/([\d.]+)/`)
+	pingLossRe = regexp.MustCompile(`([\d.]+)% packet loss`)
+)
+
+// parsePing extracts the average round-trip time (ms) and the packet loss (%)
+// from the output of the VyOS `/ping` endpoint.
+func parsePing(text string) (avgMs float64, lossPct float64, ok bool) {
+	if m := pingRttRe.FindStringSubmatch(text); m != nil {
+		if v, err := strconv.ParseFloat(m[1], 64); err == nil {
+			avgMs = v
+			ok = true
+		}
+	}
+	if m := pingLossRe.FindStringSubmatch(text); m != nil {
+		if v, err := strconv.ParseFloat(m[1], 64); err == nil {
+			lossPct = v
+			ok = true
+		}
+	}
+	return avgMs, lossPct, ok
+}

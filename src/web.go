@@ -26,6 +26,7 @@ func (a *App) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", a.handleIndex)
 	mux.HandleFunc("GET /api/status", a.handleStatus)
+	mux.HandleFunc("GET /api/throughput", a.handleThroughput)
 	mux.HandleFunc("GET /healthz", a.handleHealthz)
 	mux.HandleFunc("GET /readyz", a.handleReadyz)
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(static)))
@@ -56,10 +57,28 @@ func (a *App) handleStatus(w http.ResponseWriter, _ *http.Request) {
 			History:      []SwitchEvent{},
 			Clients:      []ClientView{},
 			Routers:      []RouterView{},
+			Latency:      []LatencyView{},
+			Tunnels:      []TunnelView{},
 		}
 	}
 	status.Ready = ready
 	writeJSON(w, http.StatusOK, status)
+}
+
+// handleThroughput answers GET /api/throughput?range=1h|24h|30d with the
+// throughput series of every labelled uplink and tunnel.
+func (a *App) handleThroughput(w http.ResponseWriter, r *http.Request) {
+	rng := r.URL.Query().Get("range")
+	if rng == "" {
+		rng = range1h
+	}
+	switch rng {
+	case range1h, range24h, range30d:
+	default:
+		http.Error(w, "range must be one of 1h, 24h, 30d", http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, http.StatusOK, a.Throughput(rng))
 }
 
 // handleHealthz is the liveness probe: the process is up and serving.
