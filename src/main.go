@@ -46,7 +46,15 @@ func main() {
 		if u.PingTarget != u.NextHop {
 			detail += ", ping " + u.PingTarget
 		}
-		log.Printf("uplink %s: %s", u.Label, detail)
+		// Without an explicit label the name is resolved per poll from the
+		// interface description; before the first poll the next-hop is the
+		// only name known here.
+		name := u.Label
+		if name == "" {
+			name = u.NextHop
+			detail += " (no label: named by the interface description)"
+		}
+		log.Printf("uplink %s: %s", name, detail)
 	}
 	if len(cfg.Wireguard) > 0 {
 		log.Printf("wireguard interfaces: %s", strings.Join(cfg.Wireguard, ", "))

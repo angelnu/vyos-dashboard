@@ -34,7 +34,11 @@ type RouterConfig struct {
 type Uplink struct {
 	// NextHop is the `via <ip>` address of the uplink's default route.
 	NextHop string `json:"nextHop"`
-	// Label is shown in the dashboard. It defaults to the next-hop address.
+	// Label is the name the dashboard shows for this uplink. It is an
+	// explicit override: when it is empty the dashboard uses the description
+	// of the uplink's Interface as reported by `show interfaces` of the
+	// routers, and the next-hop address when that interface has no
+	// description either. See resolveUplinks.
 	Label string `json:"label"`
 	// Interface is the local device whose rx/tx counters are sampled for the
 	// throughput graph (e.g. "eth1" or "eth0.2"). Optional: without it the
@@ -53,7 +57,9 @@ type Config struct {
 	Routers []RouterConfig
 
 	// Uplinks are optional. Without them every uplink is labelled by its
-	// next-hop address.
+	// next-hop address. With them the label is resolved per poll (see
+	// resolveUplinks): the configured label, else the interface description
+	// reported by the routers, else the next-hop address.
 	Uplinks []Uplink
 
 	// Wireguard is optional. It lists the WireGuard interfaces to report in
@@ -73,12 +79,22 @@ type Config struct {
 // UplinkLabel maps the next-hop of a default route to the label shown in the
 // dashboard: the label of the matching configured uplink, the next-hop address
 // itself when no uplinks are configured at all, and "unknown <ip>" for a
-// next-hop that matches none of the configured uplinks.
+// next-hop that matches none of the configured uplinks. It is the
+// configuration-level answer and knows nothing about the routers; the labels
+// the dashboard actually shows come from resolveUplinks, which fills an empty
+// uplink label from the interface description first.
 func (c Config) UplinkLabel(nextHop string) string {
+	return uplinkLabel(nextHop, c.Uplinks)
+}
+
+// uplinkLabel maps the next-hop of a default route to the label of the matching
+// uplink in the given list. It is the shared implementation of
+// Config.UplinkLabel and of the per-poll uplink resolution.
+func uplinkLabel(nextHop string, uplinks []Uplink) string {
 	if nextHop == "" {
 		return unknownLabel
 	}
-	for _, u := range c.Uplinks {
+	for _, u := range uplinks {
 		if u.NextHop == nextHop {
 			if u.Label != "" {
 				return u.Label
@@ -86,10 +102,34 @@ func (c Config) UplinkLabel(nextHop string) string {
 			return u.NextHop
 		}
 	}
-	if len(c.Uplinks) == 0 {
+	if len(uplinks) == 0 {
 		return nextHop
 	}
 	return unknownLabel + " " + nextHop
+}
+
+// resolveUplinkLabels returns a copy of uplinks with the display label resolved
+// for every entry (the configured uplinks are never modified): the explicit
+// label when set, else the description of the uplink's interface from the
+// descriptions map, else the next-hop address. An uplink without an interface
+// (or with one the routers did not describe) therefore keeps its next-hop.
+func resolveUplinkLabels(uplinks []Uplink, descriptions map[string]string) []Uplink {
+	out := make([]Uplink, len(uplinks))
+	copy(out, uplinks)
+	for i := range out {
+		u := &out[i]
+		if u.Label != "" {
+			continue
+		}
+		if u.Interface != "" {
+			if desc := descriptions[u.Interface]; desc != "" {
+				u.Label = desc
+				continue
+			}
+		}
+		u.Label = u.NextHop
+	}
+	return out
 }
 
 // UplinkPingTarget returns the host to ping for the latency series of an
@@ -165,9 +205,9 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 		if u.NextHop == "" {
 			return Config{}, fmt.Errorf("VYOS_UPLINKS[%d]: \"nextHop\" is required", i)
 		}
-		if u.Label == "" {
-			u.Label = u.NextHop
-		}
+		// An empty label is kept empty: the display name is resolved per poll
+		// from the interface description the routers report (see
+		// resolveUplinks), and only falls back to the next-hop.
 		if u.PingTarget == "" {
 			u.PingTarget = u.NextHop
 		}

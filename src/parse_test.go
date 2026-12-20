@@ -314,7 +314,7 @@ var showInterfaces = "Codes: S - State, L - Link, u - Up, D - Down, A - Admin Do
 		[]string{"Interface", "IP Address", "S/L", "Description"},
 		[][]string{
 			{"eth0", "192.0.2.3/24", "u/u", "LAN"},
-			{"eth1", "198.51.100.2/24", "u/u", "WAN"},
+			{"eth1", "198.51.100.2/24", "u/u", "Primary WAN"},
 			{"eth2", "-", "u/D", "spare"},
 		},
 	) + interfaceBlocks
@@ -334,6 +334,9 @@ func TestParseInterfaces(t *testing.T) {
 	}
 	if ifaces[2].Name != "eth2" || ifaces[2].Up {
 		t.Fatalf("eth2 (link down) must not be up: %+v", ifaces[2])
+	}
+	if ifaces[1].Description != "Primary WAN" {
+		t.Fatalf("eth1 description not parsed: %+v", ifaces[1])
 	}
 	if ifaces[1].RxBytes != 12345678 || ifaces[1].TxBytes != 8765432 {
 		t.Fatalf("unexpected eth1 counters: %+v", ifaces[1])

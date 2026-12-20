@@ -45,7 +45,7 @@ The routers and their uplinks are JSON, the rest are plain values.
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `VYOS_ROUTERS` | – (required) | JSON array of the routers to poll, in preference order |
-| `VYOS_UPLINKS` | – | JSON array of the uplinks to label (optional) |
+| `VYOS_UPLINKS` | – | JSON array of the WAN uplinks (optional; the names come from the routers unless a `label` overrides them) |
 | `VYOS_WIREGUARD` | – | JSON array of WireGuard interface names to report (optional; auto-detected when unset) |
 | `POLL_INTERVAL` | `15s` | Poll interval (Go duration, minimum `1s`) |
 | `LISTEN_ADDR` | `:8080` | Listen address |
@@ -81,17 +81,29 @@ typo in the configuration fails at startup instead of being ignored.
 ```
 
 - `nextHop` – the `via <ip>` address of the uplink's default route (unique).
-- `label` – what the dashboard calls that uplink; defaults to the next-hop
-  address when it is omitted.
+- `label` – the name the dashboard shows for that uplink. It is an explicit
+  override: when it is omitted, the dashboard uses the `description` of the
+  uplink's `interface` as reported by the router, and the next-hop address when
+  that interface has no description either.
 - `interface` – the local device whose RX/TX counters are sampled for the
   throughput graph (`eth1`, `eth0.2`, …). Optional: without it the uplink still
   shows its state and latency, but no throughput series is recorded.
 - `pingTarget` – the host pinged for the latency series; defaults to `nextHop`
   (the next-hop always answers, so it needs no internet access).
 
-Without `VYOS_UPLINKS` (or with an empty array) every uplink is labelled by its
-next-hop address itself. When uplinks are configured, a default route via an
-address that matches no entry is reported as `unknown <ip>` instead of being
+An uplink's name is read from the router itself: `show interfaces` (already
+polled every cycle, over the HTTP API, no SSH) carries a `Description` column,
+and that description of the uplink's `interface` becomes the name shown for the
+Active WAN, the latency rows, the throughput legend and the failover history.
+`label` overrides it. The precedence is therefore:
+
+1. `label` from `VYOS_UPLINKS`, when it is set.
+2. the `description` of the uplink's `interface`, as reported by the routers.
+3. the uplink's `nextHop` address.
+
+Without `VYOS_UPLINKS` (or with an empty array) every uplink is named by its
+next-hop address. When uplinks are configured, a default route via an address
+that matches no entry is reported as `unknown <ip>` instead of being
 mislabelled.
 
 ### `VYOS_WIREGUARD` (optional)
@@ -122,6 +134,10 @@ failover event `{time, from, to}`; the first observation after start has an empt
 `from`. The history is kept in memory (last 200 events) and, when `DATA_DIR` is
 set, persisted to `<DATA_DIR>/failover-history.json`.
 
+The name shown for an uplink is the `label` of its `VYOS_UPLINKS` entry when that
+is set, otherwise the `description` of the uplink's `interface` as reported by
+`show interfaces` (read over the API, no SSH), otherwise its next-hop address.
+
 ## Clients and traffic
 
 - `show dhcp server leases` gives the client list (IP, MAC, state, lease times,
@@ -136,7 +152,8 @@ set, persisted to `<DATA_DIR>/failover-history.json`.
 - When the router does not collect per-flow byte counters
   (`nf_conntrack_acct=0`), all byte values are zero: the dashboard detects this
   and blanks the byte columns, showing flows and the protocol breakdown instead.
-- `show interfaces` provides the per-interface state (`u/u`, `u/D`, …).
+- `show interfaces` provides the per-interface state (`u/u`, `u/D`, …) and its
+  `Description` column, which names the WAN uplinks.
 - The connected-clients table is sortable: click the IP address, hostname, MAC
   or lease headers (numeric sort as an address / by expiry), or a byte column to
   order by traffic; click again to reverse. The **Total** column is
@@ -288,7 +305,10 @@ src/*_test.go                    parser, config, state, metrics and end-to-end (
 - The router API is read-only by construction; the dashboard never sends a
   configuration, reboot or image command.
 - A default route via a next-hop that matches no `VYOS_UPLINKS` entry is reported
-  as `unknown <ip>`. Configure `VYOS_UPLINKS` to get meaningful labels.
+  as `unknown <ip>`. Configure `VYOS_UPLINKS` to get meaningful labels; the
+  labels of the configured uplinks themselves come from the routers (the
+  `description` of the uplink interface, see above), so a `label` is only needed
+  to override that.
 - `show vrrp` prints a `State` column; when VRRP is not used, the role is simply
   empty and the active uplink falls back to the first router in `VYOS_ROUTERS`
   with a default route.

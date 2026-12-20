@@ -53,7 +53,7 @@ func (a *App) handleStatus(w http.ResponseWriter, _ *http.Request) {
 			GeneratedAt:  time.Now().UTC(),
 			PollInterval: a.cfg.PollInterval.String(),
 			Ready:        false,
-			Uplinks:      a.cfg.Uplinks,
+			Uplinks:      a.effectiveUplinks(),
 			History:      []SwitchEvent{},
 			Clients:      []ClientView{},
 			Routers:      []RouterView{},

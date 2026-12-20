@@ -30,6 +30,11 @@ type App struct {
 	history    []SwitchEvent
 	currentWan string
 
+	// uplinks are the configured uplinks with their display label resolved
+	// for the current poll (see resolveUplinks); it is replaced - never
+	// mutated - by every poll, so readers may keep the slice they read.
+	uplinks []Uplink
+
 	// samples is the throughput history per series key, latency the ping
 	// history per uplink label; lastPing throttles the latency polling.
 	samples  map[string]*sampleSeries
@@ -98,6 +103,15 @@ func (a *App) pollOnce(ctx context.Context) {
 	}
 	wg.Wait()
 
+	// The display name of an uplink comes from the router (the description of
+	// the uplink's interface) unless the configuration overrides it, so the
+	// effective uplinks are resolved once per poll - before anything reads
+	// them.
+	uplinks := a.resolveUplinks(snaps)
+	a.mu.Lock()
+	a.uplinks = uplinks
+	a.mu.Unlock()
+
 	now := time.Now().UTC()
 	status := a.buildStatus(snaps, now)
 
@@ -121,6 +135,40 @@ func (a *App) pollOnce(ctx context.Context) {
 	a.latest = &status
 	a.ready = true
 	a.mu.Unlock()
+}
+
+// resolveUplinks returns a copy of the configured uplinks with the display
+// label resolved: the explicit label when set, else the description of the
+// uplink's interface as reported by the routers, else the next-hop. The
+// descriptions come from `show interfaces` (snap.ifaces), which is read every
+// poll anyway - no extra API call is needed. When several routers report the
+// same interface, the first non-empty description in snapshot order wins.
+func (a *App) resolveUplinks(snaps []routerSnapshot) []Uplink {
+	descriptions := map[string]string{}
+	for _, snap := range snaps {
+		for _, it := range snap.ifaces {
+			if it.Description == "" {
+				continue
+			}
+			if _, ok := descriptions[it.Name]; !ok {
+				descriptions[it.Name] = it.Description
+			}
+		}
+	}
+	return resolveUplinkLabels(a.cfg.Uplinks, descriptions)
+}
+
+// effectiveUplinks returns the uplinks of the current poll with their display
+// labels resolved. Before the first poll - and whenever no interface
+// description has been seen - this is the configured uplinks, so an empty label
+// still reads as the next-hop address.
+func (a *App) effectiveUplinks() []Uplink {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	if a.uplinks == nil {
+		return resolveUplinkLabels(a.cfg.Uplinks, nil)
+	}
+	return a.uplinks
 }
 
 // activeRouter returns the client of the router that carries the traffic: the
@@ -159,17 +207,18 @@ func (a *App) Snapshot() (*StatusResponse, bool) {
 // buildStatus turns the router snapshots into the API response and records a
 // failover event when the active WAN changed.
 func (a *App) buildStatus(snaps []routerSnapshot, now time.Time) StatusResponse {
+	uplinks := a.effectiveUplinks()
 	status := StatusResponse{
 		GeneratedAt:  now,
 		PollInterval: a.cfg.PollInterval.String(),
 		Ready:        true,
-		Uplinks:      a.cfg.Uplinks,
+		Uplinks:      uplinks,
 		Routers:      make([]RouterView, 0, len(snaps)),
 	}
 
 	var allClients []ClientView
 	for _, snap := range snaps {
-		view := a.routerView(snap)
+		view := a.routerView(snap, uplinks)
 		status.Routers = append(status.Routers, view)
 		for _, w := range snap.warnings {
 			status.Errors = append(status.Errors, fmt.Sprintf("%s: %s", snap.name, w))
@@ -315,8 +364,9 @@ func detectedWireguard(snaps []routerSnapshot, preferred string) []string {
 	return nil
 }
 
-// routerView renders one router snapshot.
-func (a *App) routerView(snap routerSnapshot) RouterView {
+// routerView renders one router snapshot. uplinks are the effective uplinks of
+// the poll, which name the router's default route.
+func (a *App) routerView(snap routerSnapshot, uplinks []Uplink) RouterView {
 	view := RouterView{
 		Name:       snap.name,
 		URL:        snap.url,
@@ -334,7 +384,7 @@ func (a *App) routerView(snap routerSnapshot) RouterView {
 		view.Banner = snap.info.Banner
 	}
 	view.VrrpInstances = snap.vrrp.Instances
-	view.Wan = a.wanState(snap)
+	view.Wan = a.wanState(snap, uplinks)
 	for _, it := range snap.ifaces {
 		view.Interfaces = append(view.Interfaces, InterfaceView{
 			Name:        it.Name,
@@ -353,12 +403,12 @@ func (a *App) routerView(snap routerSnapshot) RouterView {
 	return view
 }
 
-func (a *App) wanState(snap routerSnapshot) *WanState {
+func (a *App) wanState(snap routerSnapshot, uplinks []Uplink) *WanState {
 	if snap.wan == nil {
 		return nil
 	}
 	return &WanState{
-		Name:            a.cfg.UplinkLabel(snap.wan.NextHop),
+		Name:            uplinkLabel(snap.wan.NextHop, uplinks),
 		NextHop:         snap.wan.NextHop,
 		Router:          snap.name,
 		Prefix:          snap.wan.Prefix,

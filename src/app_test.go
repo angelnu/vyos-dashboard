@@ -77,8 +77,10 @@ func TestLoadConfig(t *testing.T) {
 }
 
 func TestLoadConfigDefaultsOfNamesAndLabels(t *testing.T) {
-	// Routers without a name are numbered, an uplink without a label is
-	// labelled by its next-hop address.
+	// Routers without a name are numbered. An uplink without an explicit
+	// label keeps it empty at load time (the dashboard resolves it per poll
+	// from the interface description); Config.UplinkLabel still answers with
+	// the next-hop address for it.
 	cfg, err := LoadConfig(func(k string) string {
 		switch k {
 		case "VYOS_ROUTERS":
@@ -94,6 +96,11 @@ func TestLoadConfigDefaultsOfNamesAndLabels(t *testing.T) {
 	}
 	if cfg.Routers[0].Name != "router1" || cfg.Routers[1].Name != "router2" {
 		t.Fatalf("unexpected default router names: %+v", cfg.Routers)
+	}
+	// The omitted label stays empty at load time - the dashboard resolves it
+	// per poll; Config.UplinkLabel answers with the next-hop.
+	if cfg.Uplinks[1].Label != "" {
+		t.Fatalf("an omitted label must stay empty: %+v", cfg.Uplinks[1])
 	}
 	if got := cfg.UplinkLabel("198.51.100.1"); got != "uplink" {
 		t.Fatalf("labelled uplink = %q", got)
@@ -274,6 +281,141 @@ func TestBuildStatusPicksMasterWanAndRecordsSwitch(t *testing.T) {
 	}
 	if status.LastSwitch.To != uplinkSecondaryLabel {
 		t.Fatalf("unexpected last switch: %+v", status.LastSwitch)
+	}
+}
+
+func TestResolveUplinksPrecedence(t *testing.T) {
+	// The display label of an uplink: the explicit label wins, then the
+	// description of its interface as reported by `show interfaces`, then the
+	// next-hop address.
+	cfg := Config{Uplinks: []Uplink{
+		{NextHop: "198.51.100.1", Label: "explicit", Interface: "eth1"},
+		{NextHop: "203.0.113.1", Interface: "eth0.2"},
+		{NextHop: "203.0.113.9", Interface: "eth9"},
+	}}
+	app := &App{cfg: cfg}
+	snaps := []routerSnapshot{
+		{name: router1Name, ifaces: []ifaceInfo{
+			{Name: "eth1", Description: "Primary WAN"},
+			{Name: "eth0.2", Description: "Secondary WAN"},
+			{Name: "eth2", Description: "spare"},
+		}},
+		{name: router2Name, ifaces: []ifaceInfo{
+			// The same interface with another description, and eth9 with no
+			// description at all.
+			{Name: "eth0.2", Description: "Other router description"},
+			{Name: "eth9", Description: ""},
+		}},
+	}
+
+	got := app.resolveUplinks(snaps)
+	if len(got) != 3 {
+		t.Fatalf("expected 3 resolved uplinks, got %+v", got)
+	}
+	// (a) the explicit label beats the interface description.
+	if got[0].Label != "explicit" {
+		t.Fatalf("explicit label lost: %q", got[0].Label)
+	}
+	// (b) an empty label takes the description - and (d) the first snapshot
+	// wins when two routers describe the same interface.
+	if got[1].Label != "Secondary WAN" {
+		t.Fatalf("interface description not used: %q", got[1].Label)
+	}
+	// (c) no label and no description -> the next-hop address.
+	if got[2].Label != "203.0.113.9" {
+		t.Fatalf("next-hop fallback lost: %q", got[2].Label)
+	}
+	// The configured uplinks are never modified.
+	if cfg.Uplinks[1].Label != "" || cfg.Uplinks[2].Label != "" {
+		t.Fatalf("the configured uplinks must not be modified: %+v", cfg.Uplinks)
+	}
+}
+
+func TestPollNamesUplinksFromInterfaceDescription(t *testing.T) {
+	// No explicit labels: the uplink names must come from the interface
+	// descriptions that `show interfaces` reports.
+	router := &fakeRouter{
+		t: t, version: "VyOS 2026.11", host: "vyos-edge1", key: "key1", vrrp: "MASTER",
+		routes: "K>* 0.0.0.0/0 [0/11] via 198.51.100.1, eth1, 09:21:05\n",
+	}
+	srv := httptest.NewServer(router.handler())
+	defer srv.Close()
+
+	cfg, err := LoadConfig(func(key string) string {
+		switch key {
+		case "VYOS_ROUTERS":
+			return `[{"name":"` + router1Name + `","url":"` + srv.URL + `","key":"key1"}]`
+		case "VYOS_UPLINKS":
+			// eth1 carries a description in the fixture, eth0.2 does not.
+			return `[{"nextHop":"` + uplinkPrimaryNextHop + `","interface":"eth1"},` +
+				`{"nextHop":"` + uplinkSecondaryNextHop + `","interface":"eth0.2"}]`
+		case "DATA_DIR":
+			return t.TempDir()
+		default:
+			return ""
+		}
+	})
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.Uplinks[0].Label != "" {
+		t.Fatalf("an omitted label must stay empty in the configuration: %+v", cfg.Uplinks[0])
+	}
+
+	app, err := NewApp(cfg)
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	// Before the first poll there is no router data: the name is the next-hop.
+	if got := app.effectiveUplinks(); got[0].Label != uplinkPrimaryNextHop {
+		t.Fatalf("pre-poll label = %q, want the next-hop", got[0].Label)
+	}
+
+	app.pollOnce(t.Context())
+
+	rec := httptest.NewRecorder()
+	app.routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/status", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("/api/status = %d", rec.Code)
+	}
+	var status StatusResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &status); err != nil {
+		t.Fatalf("status is not valid json: %v", err)
+	}
+
+	if len(status.Uplinks) != 2 {
+		t.Fatalf("expected 2 uplinks, got %+v", status.Uplinks)
+	}
+	if status.Uplinks[0].Label != "Primary WAN" {
+		t.Fatalf("uplink name = %q, want the eth1 description", status.Uplinks[0].Label)
+	}
+	// eth0.2 is not described by the fixture -> the next-hop remains the name.
+	if status.Uplinks[1].Label != uplinkSecondaryNextHop {
+		t.Fatalf("uplink name = %q, want the next-hop fallback", status.Uplinks[1].Label)
+	}
+	if status.ActiveWan == nil || status.ActiveWan.Name != "Primary WAN" {
+		t.Fatalf("active WAN must be named by the description: %+v", status.ActiveWan)
+	}
+
+	// The source of that name is the description of the interface.
+	var eth1 *InterfaceView
+	for i := range status.Routers[0].Interfaces {
+		if status.Routers[0].Interfaces[i].Name == "eth1" {
+			eth1 = &status.Routers[0].Interfaces[i]
+		}
+	}
+	if eth1 == nil || eth1.Description != "Primary WAN" {
+		t.Fatalf("expected the eth1 description in the status: %+v", status.Routers[0].Interfaces)
+	}
+
+	// The latency rows and the throughput series use the same resolved name.
+	if len(status.Latency) != 2 || status.Latency[0].Label != "Primary WAN" {
+		t.Fatalf("latency must use the resolved name: %+v", status.Latency)
+	}
+	targets := app.counterTargets(nil)
+	if len(targets) != 2 || targets[0].key != "uplink:Primary WAN" || targets[0].label != "Primary WAN" ||
+		targets[1].key != "uplink:"+uplinkSecondaryNextHop {
+		t.Fatalf("throughput series must use the resolved names: %+v", targets)
 	}
 }
 

@@ -23,10 +23,11 @@ type latencySeries struct {
 
 // sampleLatency pings every uplink (at most once per latencyInterval) and
 // returns the current latency views. The last known values are returned even on
-// a poll where no ping is due, so /api/status always carries the latency.
+// a poll where no ping is due, so /api/status always carries the latency. The
+// uplinks carry the effective display labels of the poll.
 func (a *App) sampleLatency(ctx context.Context, rc *routerClient, now time.Time) []LatencyView {
+	uplinks := a.effectiveUplinks()
 	a.mu.Lock()
-	uplinks := append([]Uplink(nil), a.cfg.Uplinks...)
 	due := a.lastPing.IsZero() || now.Sub(a.lastPing) >= latencyInterval
 	if due {
 		a.lastPing = now

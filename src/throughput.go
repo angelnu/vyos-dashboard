@@ -237,11 +237,12 @@ func (a *App) sampleThroughput(ctx context.Context, rc *routerClient, targets []
 }
 
 // counterTargets lists the interfaces to sample: every configured uplink with
-// an interface, then every reported tunnel.
+// an interface, then every reported tunnel. The uplink labels are the effective
+// ones of the poll, so the series key matches the published uplink name.
 func (a *App) counterTargets(tunnels []TunnelView) []counterTarget {
 	var out []counterTarget
 	seen := map[string]bool{}
-	for _, u := range a.cfg.Uplinks {
+	for _, u := range a.effectiveUplinks() {
 		if u.Interface == "" {
 			continue
 		}
