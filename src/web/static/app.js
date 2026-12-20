@@ -282,7 +282,7 @@ function renderClients(data) {
     : clients.length + " client(s), byte counters are disabled on the router (nf_conntrack_acct=0) - flows are shown instead";
 
   if (clients.length === 0) {
-    tbody.appendChild(row([colspanCell("no clients reported", 8)]));
+    tbody.appendChild(row([colspanCell("no clients reported", 9)]));
     return;
   }
   clients.forEach(function (c) {
@@ -298,9 +298,16 @@ function renderClients(data) {
       td(c.flows, "num"),
       td(fmtBytes(c.origBytes, accounted), "num"),
       td(fmtBytes(c.replyBytes, accounted), "num"),
+      td(fmtBytes(clientTotal(c), accounted), "num"),
       td(protos, "lo")
     ]));
   });
+}
+
+/* clientTotal is the total traffic of a client: everything it sent plus
+   everything it received. */
+function clientTotal(c) {
+  return (c.origBytes || 0) + (c.replyBytes || 0);
 }
 
 function render(data) {
@@ -581,6 +588,73 @@ function renderLatency(data) {
 /* Tunnels panel                                                       */
 /* ------------------------------------------------------------------ */
 
+/* fmtShortDuration renders a duration as one coarse unit ("45s", "2m", "3h",
+   "1d") for the compact peer table. */
+function fmtShortDuration(seconds) {
+  if (!seconds || seconds < 0) { return "0s"; }
+  var d = Math.floor(seconds / 86400);
+  var h = Math.floor((seconds % 86400) / 3600);
+  var m = Math.floor((seconds % 3600) / 60);
+  if (d > 0) { return d + "d"; }
+  if (h > 0) { return h + "h"; }
+  if (m > 0) { return m + "m"; }
+  return (seconds % 60) + "s";
+}
+
+/* peerHandshake renders the handshake of one peer: "up 2m" while the tunnel is
+   considered up, "<age> ago" once the handshake went stale, "never" for a peer
+   that has not connected yet. */
+function peerHandshake(p) {
+  if (!p.handshakeKnown) { return { text: "never", up: false }; }
+  var s = p.handshakeSeconds || 0;
+  if (p.up) { return { text: "up " + fmtShortDuration(s), up: true }; }
+  return { text: fmtShortDuration(s) + " ago", up: false };
+}
+
+/* peerRow renders the peer list of one tunnel as a nested compact table inside
+   a full-width row, directly below the tunnel itself. */
+function peerRow(t) {
+  var peers = t.peers || [];
+  if (peers.length === 0) { return null; }
+
+  var cell = document.createElement("td");
+  cell.colSpan = 6;
+  var table = document.createElement("table");
+  table.className = "table compact peers";
+
+  var thead = document.createElement("thead");
+  thead.appendChild(row([
+    th("Peer"), th("Endpoint"), th("Allowed IPs"), th("Handshake"),
+    th("RX"), th("TX")
+  ]));
+  table.appendChild(thead);
+
+  var tbody = document.createElement("tbody");
+  peers.forEach(function (p) {
+    var hs = peerHandshake(p);
+    var hsCell = document.createElement("td");
+    var pill = document.createElement("span");
+    pill.className = "pill " + (hs.up ? "up" : "down");
+    pill.textContent = hs.text;
+    hsCell.appendChild(pill);
+    tbody.appendChild(row([
+      td(p.name, "mono"),
+      td(p.endpoint || "\u2013", "mono"),
+      td(p.allowedIPs || "\u2013", "mono"),
+      hsCell,
+      td(fmtBytes(p.rxBytes, true), "num"),
+      td(fmtBytes(p.txBytes, true), "num")
+    ]));
+  });
+  table.appendChild(tbody);
+
+  cell.appendChild(table);
+  var tr = document.createElement("tr");
+  tr.className = "peer-row";
+  tr.appendChild(cell);
+  return tr;
+}
+
 function renderTunnels(data) {
   var tbody = $("tunnels-table").querySelector("tbody");
   clear(tbody);
@@ -598,11 +672,13 @@ function renderTunnels(data) {
     tbody.appendChild(row([
       td(t.name, "mono"),
       stateCell,
-      td(t.peers, "num"),
+      td(t.peerCount, "num"),
       td(fmtRate(t.rxBps), "num"),
       td(fmtRate(t.txBps), "num"),
       td(t.description || "")
     ]));
+    var peers = peerRow(t);
+    if (peers) { tbody.appendChild(peers); }
   });
 }
 
@@ -635,7 +711,8 @@ var CLIENT_COMPARATORS = {
   lease: function (c) { return leaseTime(c); },
   flows: function (c) { return c.flows || 0; },
   orig: function (c) { return c.origBytes || 0; },
-  reply: function (c) { return c.replyBytes || 0; }
+  reply: function (c) { return c.replyBytes || 0; },
+  total: function (c) { return clientTotal(c); }
 };
 
 function sortClients(clients, st) {

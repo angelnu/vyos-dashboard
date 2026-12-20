@@ -105,6 +105,18 @@ func (rc *routerClient) wireguardPeers(ctx context.Context, dev string) (int, er
 	return countWireguardPeers(txt), nil
 }
 
+// wireguardPeerSummary reads the runtime peers of one WireGuard interface
+// (`show interfaces wireguard <dev> summary`): per-peer endpoint, allowed IPs,
+// last handshake and transfer. It is the only op-mode command that carries
+// them, and it is a read (`OpMode.Show`) - no SSH is involved.
+func (rc *routerClient) wireguardPeerSummary(ctx context.Context, dev string) ([]wgPeer, error) {
+	txt, err := rc.show(ctx, "interfaces", "wireguard", dev, "summary")
+	if err != nil {
+		return nil, err
+	}
+	return parseWireguardSummary(txt), nil
+}
+
 // routerSnapshot is one complete read of a router.
 type routerSnapshot struct {
 	name     string
@@ -121,6 +133,10 @@ type routerSnapshot struct {
 	leases []dhcpLease
 	flows  []conntrackFlow
 	wg     []wgInterface
+	// wgPeers holds the runtime peers per WireGuard interface, from `show
+	// interfaces wireguard <if> summary`. An interface is present only when
+	// that command answered (a missing entry means "unknown", not "no peers").
+	wgPeers map[string][]wgPeer
 }
 
 // snapshot reads everything the dashboard shows from one router. A failing
@@ -177,11 +193,21 @@ func (rc *routerClient) snapshot(ctx context.Context) routerSnapshot {
 		snap.warnings = append(snap.warnings, "show interfaces wireguard: "+err.Error())
 	} else {
 		snap.wg = parseWireguardInterfaces(txt)
+		snap.wgPeers = map[string][]wgPeer{}
 		for i := range snap.wg {
-			if n, err := rc.wireguardPeers(ctx, snap.wg[i].Name); err != nil {
-				snap.warnings = append(snap.warnings, "show interfaces wireguard "+snap.wg[i].Name+" peers: "+err.Error())
+			dev := snap.wg[i].Name
+			if n, err := rc.wireguardPeers(ctx, dev); err != nil {
+				snap.warnings = append(snap.warnings, "show interfaces wireguard "+dev+" peers: "+err.Error())
 			} else {
 				snap.wg[i].Peers = n
+			}
+			if peers, err := rc.wireguardPeerSummary(ctx, dev); err != nil {
+				snap.warnings = append(snap.warnings, "show interfaces wireguard "+dev+" summary: "+err.Error())
+			} else {
+				// The published peer count is the length of the published
+				// list, so the two can never disagree.
+				snap.wgPeers[dev] = peers
+				snap.wg[i].Peers = len(peers)
 			}
 		}
 	}

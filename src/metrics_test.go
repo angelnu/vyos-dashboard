@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -216,6 +217,7 @@ func TestTunnelsAutoDetectedAndCounters(t *testing.T) {
 				[][]string{{"wg01", "-", "u/u", "VPN-to-site2"}},
 			),
 		peers:    "7XDhx9ZfP1jmAfI5BGL02M3GNBmFrRmUnF6ytqr7jVo=\nIVmjmZcmGTE3d6vgTaM/tzD3bJFMso3Y2Ut8wdk26xw=\n",
+		summary:  wireguardSummary,
 		counters: counterBlock("wg01", 1000, 10, 2000, 20),
 	}
 	srv := httptest.NewServer(f.handler())
@@ -237,8 +239,19 @@ func TestTunnelsAutoDetectedAndCounters(t *testing.T) {
 		t.Fatalf("expected 1 auto-detected tunnel, got %+v", status.Tunnels)
 	}
 	tun := status.Tunnels[0]
-	if tun.Name != "wg01" || !tun.Up || tun.Peers != 2 {
+	if tun.Name != "wg01" || !tun.Up || tun.PeerCount != 2 {
 		t.Fatalf("unexpected tunnel: %+v", tun)
+	}
+	// The peer list is published and its length matches the peer count.
+	if len(tun.Peers) != 2 || tun.PeerCount != len(tun.Peers) {
+		t.Fatalf("peer list and count disagree: %+v", tun)
+	}
+	if tun.Peers[0].Name != "laptop" || tun.Peers[0].Up || tun.Peers[0].HandshakeKnown {
+		t.Fatalf("unexpected first peer: %+v", tun.Peers[0])
+	}
+	if tun.Peers[1].Name != "site-b" || !tun.Peers[1].Up || tun.Peers[1].HandshakeSeconds != 111 ||
+		tun.Peers[1].RxBytes != 6<<30 || tun.Peers[1].TxBytes != 200<<30 {
+		t.Fatalf("unexpected second peer: %+v", tun.Peers[1])
 	}
 
 	// A second poll with advanced counters produces a tunnel rate.
@@ -259,6 +272,54 @@ func TestTunnelsAutoDetectedAndCounters(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("tunnel series missing: %+v", resp.Series)
+	}
+}
+
+func TestTunnelsPeerFallbackWithoutSummary(t *testing.T) {
+	// A VyOS release without the `summary` subcommand: the command fails, the
+	// peer count falls back to `show interfaces wireguard <if> peers` and the
+	// peer list stays empty.
+	f := &fakeRouter{
+		t: t, version: "VyOS 2026.11", host: "vyos-edge1", key: "key1", vrrp: "MASTER",
+		routes: "K>* 0.0.0.0/0 [0/1] via 198.51.100.1, eth1, 09:21:05\n",
+		wireguard: "Codes: S - State, L - Link, u - Up, D - Down, A - Admin Down\n" +
+			textTable(
+				[]string{"Interface", "IP Address", "S/L", "Description"},
+				[][]string{{"wg01", "-", "u/u", "VPN-to-site2"}},
+			),
+		peers:      "7XDhx9ZfP1jmAfI5BGL02M3GNBmFrRmUnF6ytqr7jVo=\nIVmjmZcmGTE3d6vgTaM/tzD3bJFMso3Y2Ut8wdk26xw=\n",
+		summaryErr: true,
+		counters:   counterBlock("wg01", 1000, 10, 2000, 20),
+	}
+	srv := httptest.NewServer(f.handler())
+	defer srv.Close()
+
+	cfg := metricsConfig(t, srv.URL, `[{"nextHop":"198.51.100.1","label":"primary"}]`, "")
+	app, err := NewApp(cfg)
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	app.pollOnce(t.Context())
+	status, _ := app.Snapshot()
+	if len(status.Tunnels) != 1 {
+		t.Fatalf("expected 1 tunnel, got %+v", status.Tunnels)
+	}
+	tun := status.Tunnels[0]
+	if tun.PeerCount != 2 || len(tun.Peers) != 0 {
+		t.Fatalf("expected the peer count fallback with an empty peer list: %+v", tun)
+	}
+	// The failing command is reported as a warning, not as a router error.
+	warned := false
+	for _, w := range status.Routers[0].Warnings {
+		if strings.Contains(w, "summary") {
+			warned = true
+		}
+	}
+	if !warned {
+		t.Fatalf("the unsupported summary command must be reported: %+v", status.Routers[0].Warnings)
+	}
+	if !status.Routers[0].OK {
+		t.Fatal("a failing op-mode command must not drop the whole router")
 	}
 }
 

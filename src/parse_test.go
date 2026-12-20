@@ -388,3 +388,137 @@ func TestParseTableWithoutSeparator(t *testing.T) {
 		t.Fatalf("fallback table parsing failed: %+v", flows)
 	}
 }
+
+// wireguardSummary is a `show interfaces wireguard <if> summary` fixture in the
+// shape VyOS 2026.11 prints it (RFC 5737 addresses, generic peer names): an
+// interface block, then one block per peer. "site-b" has handshaken and moved
+// traffic, "laptop" never connected (no handshake, no transfer).
+const wireguardSummary = `interface: wg01
+  description: VPN-to-site-b
+  public key: 9TQLuZBnokXhuS3Jp7oD7on71nfB5Lr7ojSqxL1m7Tw=
+  private key: (hidden)
+  listening port: 52891
+
+  peer: laptop
+    public key: 7XDhx9ZfP1jmAfI5BGL02M3GNBmFrRmUnF6ytqr7jVo=
+    allowed ips: 192.0.2.10/32
+    persistent keepalive: every 25 seconds
+
+  peer: site-b
+    public key: Pgcfr/H/3l5h5GxGU5YMaOQuGnP7Kv6ViD231LfC/1I=
+    latest handshake: 0:01:51
+    status: active
+    endpoint: 198.51.100.7:58832
+    allowed ips: 198.51.100.0/23, 0.0.0.0/0
+    transfer: 6 GB received, 200 GB sent
+`
+
+func TestParseWireguardSummary(t *testing.T) {
+	peers := parseWireguardSummary(wireguardSummary)
+	if len(peers) != 2 {
+		t.Fatalf("expected 2 peers, got %d: %+v", len(peers), peers)
+	}
+	// The interface-level fields (public key, listening port, description) must
+	// not leak into the peer list.
+	if peers[0].Name != "laptop" || peers[1].Name != "site-b" {
+		t.Fatalf("unexpected peer names: %+v", peers)
+	}
+
+	never := peers[0]
+	if never.HandshakeKnown || never.HasTransfer || never.Up() {
+		t.Fatalf("a peer that never connected must be reported as down: %+v", never)
+	}
+	if never.AllowedIPs != "192.0.2.10/32" || never.Endpoint != "" {
+		t.Fatalf("unexpected never-connected peer: %+v", never)
+	}
+
+	up := peers[1]
+	if !up.HandshakeKnown || up.HandshakeSeconds != 111 || !up.Up() {
+		t.Fatalf("handshake not parsed: %+v", up)
+	}
+	if up.Status != "active" || up.Endpoint != "198.51.100.7:58832" {
+		t.Fatalf("unexpected peer state: %+v", up)
+	}
+	if up.AllowedIPs != "198.51.100.0/23, 0.0.0.0/0" {
+		t.Fatalf("multiple allowed ips not kept: %+v", up)
+	}
+	if !up.HasTransfer || up.RxBytes != 6<<30 || up.TxBytes != 200<<30 {
+		t.Fatalf("transfer not parsed: %+v", up)
+	}
+}
+
+func TestParseWireguardSummaryEmpty(t *testing.T) {
+	if peers := parseWireguardSummary(""); peers != nil {
+		t.Fatalf("empty output must yield no peers, got %+v", peers)
+	}
+	// An interface without peers: only the interface block.
+	only := "interface: wg01\n  description: none\n  public key: abc=\n  listening port: 51820\n"
+	if peers := parseWireguardSummary(only); len(peers) != 0 {
+		t.Fatalf("an interface without peers must yield no peers, got %+v", peers)
+	}
+}
+
+func TestPeerUpThreshold(t *testing.T) {
+	cases := map[int64]bool{0: true, 179: true, 180: true, 181: false, 3600: false}
+	for secs, want := range cases {
+		p := wgPeer{HandshakeKnown: true, HandshakeSeconds: secs}
+		if got := p.Up(); got != want {
+			t.Errorf("handshake %ds: Up() = %v, want %v", secs, got, want)
+		}
+	}
+}
+
+func TestParseHandshakeDuration(t *testing.T) {
+	cases := map[string]struct {
+		want int64
+		ok   bool
+	}{
+		"0:01:51":                              {111, true},
+		"0:00:05":                              {5, true},
+		"1:02:03":                              {3723, true},
+		"1 day, 2 hours":                       {26 * 3600, true},
+		"1 day, 2 hours, 3 minutes, 4 seconds": {26*3600 + 3*60 + 4, true},
+		"45 seconds":                           {45, true},
+		"2 hours ago":                          {7200, true},
+		"":                                     {0, false},
+		"never":                                {0, false},
+	}
+	for in, want := range cases {
+		got, ok := parseHandshakeDuration(in)
+		if ok != want.ok || got != want.want {
+			t.Errorf("parseHandshakeDuration(%q) = %d,%v want %d,%v", in, got, ok, want.want, want.ok)
+		}
+	}
+}
+
+func TestParseByteSizeAndTransfer(t *testing.T) {
+	sizes := map[string]struct {
+		want int64
+		ok   bool
+	}{
+		"512 B":    {512, true},
+		"6 GB":     {6 << 30, true},
+		"1 KiB":    {1 << 10, true},
+		"1.5 MiB":  {1 << 20 * 3 / 2, true},
+		"2 TiB":    {2 << 40, true},
+		"nonsense": {0, false},
+	}
+	for in, want := range sizes {
+		got, ok := parseByteSize(in)
+		if ok != want.ok || got != want.want {
+			t.Errorf("parseByteSize(%q) = %d,%v want %d,%v", in, got, ok, want.want, want.ok)
+		}
+	}
+
+	rx, tx, ok := parseTransfer("6 GB received, 200 GB sent")
+	if !ok || rx != 6<<30 || tx != 200<<30 {
+		t.Fatalf("parseTransfer = %d, %d, %v", rx, tx, ok)
+	}
+	rx, tx, ok = parseTransfer("1 KB received, 401 KB sent")
+	if !ok || rx != 1<<10 || tx != 401<<10 {
+		t.Fatalf("parseTransfer = %d, %d, %v", rx, tx, ok)
+	}
+	if _, _, ok := parseTransfer("garbage"); ok {
+		t.Fatal("garbage must not parse as a transfer")
+	}
+}

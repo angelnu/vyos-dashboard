@@ -234,13 +234,20 @@ func isMaster(vrrp string) bool {
 // tunnelViews reports the WireGuard tunnels. The interface list comes from
 // VYOS_WIREGUARD when it is configured, and from the `show interfaces
 // wireguard` table of the traffic-carrying router otherwise. State, peers and
-// description come from the first router that lists the interface.
+// description come from the first router that lists the interface; the peer
+// list comes from the first router that answered the summary command.
 func (a *App) tunnelViews(snaps []routerSnapshot, active *WanState) []TunnelView {
 	state := map[string]wgInterface{}
+	peers := map[string][]wgPeer{}
 	for _, snap := range snaps {
 		for _, w := range snap.wg {
 			if _, ok := state[w.Name]; !ok {
 				state[w.Name] = w
+			}
+		}
+		for name, p := range snap.wgPeers {
+			if _, ok := peers[name]; !ok {
+				peers[name] = p
 			}
 		}
 	}
@@ -256,12 +263,28 @@ func (a *App) tunnelViews(snaps []routerSnapshot, active *WanState) []TunnelView
 
 	out := make([]TunnelView, 0, len(names))
 	for _, name := range names {
-		view := TunnelView{Name: name}
+		view := TunnelView{Name: name, Peers: []PeerView{}}
 		if w, ok := state[name]; ok {
 			view.Up = w.Up
 			view.State = w.State
 			view.Description = w.Description
-			view.Peers = w.Peers
+			view.PeerCount = w.Peers
+		}
+		if ps, ok := peers[name]; ok {
+			view.PeerCount = len(ps)
+			for _, p := range ps {
+				view.Peers = append(view.Peers, PeerView{
+					Name:             p.Name,
+					Endpoint:         p.Endpoint,
+					AllowedIPs:       p.AllowedIPs,
+					Status:           p.Status,
+					Up:               p.Up(),
+					HandshakeKnown:   p.HandshakeKnown,
+					HandshakeSeconds: p.HandshakeSeconds,
+					RxBytes:          p.RxBytes,
+					TxBytes:          p.TxBytes,
+				})
+			}
 		}
 		out = append(out, view)
 	}

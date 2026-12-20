@@ -7,9 +7,10 @@ It answers the questions you ask when a multi-WAN setup misbehaves:
 - When did the last failover happen, and what is the failover history?
 - How much traffic does each WAN uplink move, over the last hour, day and month?
 - How is the latency of each uplink (round-trip time and packet loss)?
-- Are the WireGuard tunnels up, how many peers do they have, how much do they move?
-- Which clients are connected (DHCP leases), how much traffic do they generate,
-  and which protocols do they use?
+- Are the WireGuard tunnels up, which peers belong to them, which peer is
+  currently connected and how much does each peer move?
+- Which clients are connected (DHCP leases), how much traffic do they generate
+  in total, and which protocols do they use?
 - What is the VyOS version / hostname / VRRP role of each router, and how do the
   interfaces look?
 
@@ -26,7 +27,7 @@ The dashboard only ever calls four endpoints of the VyOS HTTP API:
 | --- | --- | --- |
 | `/info` | GET | version, hostname, banner (`Info.Get`) |
 | `/retrieve` | POST | `showConfig`, `returnValues`, `exists` (`Config.ShowAny/ReturnValues/Exists`) |
-| `/show` | POST | `show ip route`, `show vrrp`, `show dhcp server leases`, `show conntrack table ipv4`, `show interfaces`, `show interfaces ethernet\|wireguard <dev>`, `show interfaces wireguard <dev> peers` (`OpMode.Show`) |
+| `/show` | POST | `show ip route`, `show vrrp`, `show dhcp server leases`, `show conntrack table ipv4`, `show interfaces`, `show interfaces ethernet\|wireguard <dev>`, `show interfaces wireguard <dev> peers`, `show interfaces wireguard <dev> summary` (`OpMode.Show`) |
 | `/ping` | POST | ICMP probes for the uplink latency (`Diagnostics.Ping`, op-mode `ping`) |
 
 Every write endpoint of the API (`/configure`, `/config-file`,
@@ -102,7 +103,8 @@ mislabelled.
 The WireGuard interfaces to report in the tunnels panel. When the variable is
 unset the interfaces are auto-detected from `show interfaces wireguard` of the
 traffic-carrying router. A configured interface that the router does not report
-is shown as down.
+is shown as down. The runtime peers of every reported interface are read from
+`show interfaces wireguard <if> summary`.
 
 ## How the active uplink is derived
 
@@ -137,7 +139,9 @@ set, persisted to `<DATA_DIR>/failover-history.json`.
 - `show interfaces` provides the per-interface state (`u/u`, `u/D`, …).
 - The connected-clients table is sortable: click the IP address, hostname, MAC
   or lease headers (numeric sort as an address / by expiry), or a byte column to
-  order by traffic; click again to reverse.
+  order by traffic; click again to reverse. The **Total** column is
+  `origBytes + replyBytes` (everything the client sent plus received) and is
+  sortable like the other byte columns.
 
 ## Throughput, latency and tunnels
 
@@ -167,19 +171,31 @@ recorded. The current values and a small sparkline history are part of
 
 ### Tunnels (WireGuard)
 
-The tunnels panel reads `show interfaces wireguard` (state from the `S/L`
-column), `show interfaces wireguard <if>` (RX/TX counters → the same throughput
-series as the uplinks) and `show interfaces wireguard <if> peers` (configured
-peer count). All of it goes through the HTTP API - there is no SSH. Peer
-handshake state and per-peer transfer are not exposed by the API and are
-therefore not shown.
+The tunnels panel reads, for every reported interface:
+
+- `show interfaces wireguard` – the interface state (the `S/L` column) and
+  description,
+- `show interfaces wireguard <if>` – the RX/TX counters, feeding the same
+  throughput series as the uplinks,
+- `show interfaces wireguard <if> peers` – the configured peer count (fallback
+  when the summary below is unavailable), and
+- `show interfaces wireguard <if> summary` – the **runtime peers**: for each
+  peer the endpoint, allowed IPs, last handshake and transfer (received/sent).
+
+All of it goes through the HTTP API - there is no SSH. Every WireGuard interface
+is listed with a small peer table underneath: name, endpoint, allowed IPs,
+handshake and RX/TX. A peer counts as **up** while its last handshake is at most
+three minutes old (`up 1m`); a stale handshake is shown as `<age> ago` and a peer
+that has not connected yet as `never` (it carries no handshake and no transfer).
+The interface-level fields before the first peer - including the private key,
+which the router prints as `(hidden)` anyway - are never parsed or shown.
 
 ## Endpoints
 
 | Path | Purpose |
 | --- | --- |
 | `/` | The dashboard (dark, auto-refreshes every poll interval) |
-| `/api/status` | JSON: `uplinks[]`, `routers[]`, `activeWan`, `lastSwitch`, `history[]`, `clients[]`, `latency[]`, `tunnels[]` |
+| `/api/status` | JSON: `uplinks[]`, `routers[]`, `activeWan`, `lastSwitch`, `history[]`, `clients[]`, `latency[]`, `tunnels[]` (each tunnel carries `up`, `state`, `peerCount`, `peers[]` and `rxBps`/`txBps`) |
 | `/api/throughput?range=1h\|24h\|30d` | JSON: throughput series per uplink/tunnel (`series[].points[] = {t, rxBps, txBps}`, bytes per second) |
 | `/healthz` | Liveness probe (always `200 ok` once the process serves) |
 | `/readyz` | Readiness probe (`503` until the first poll completed) |
@@ -283,7 +299,11 @@ src/*_test.go                    parser, config, state, metrics and end-to-end (
   sampled every 60 seconds, independently of `POLL_INTERVAL`.
 - A poll cycle must finish within `POLL_INTERVAL`: when the routers answer
   slowly, raise `POLL_INTERVAL` so the sampling cadence stays predictable.
-- WireGuard peers are counted from the configured key list; per-peer handshake
-  and transfer are not available over the API (no SSH is used).
+- WireGuard peers come from `show interfaces wireguard <if> summary` (no SSH).
+  `peerCount` always equals the length of the published `peers` list; on a VyOS
+  that does not answer the `summary` subcommand the count falls back to
+  `show interfaces wireguard <if> peers` and `peers` stays empty. A peer without
+  a handshake is reported as never connected, one whose last handshake is older
+  than three minutes as stale.
 - Conntrack byte counters depend on `nf_conntrack_acct`; without it the dashboard
   shows flows instead of traffic volumes.

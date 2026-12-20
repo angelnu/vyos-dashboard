@@ -115,6 +115,15 @@ footer code { font-family: var(--mono); color: var(--text); background: var(--pa
 .ifaces { margin-top: 14px; }
 .lo { color: var(--muted); }
 
+/* --- WireGuard peers (nested table under each tunnel) --- */
+.table tr.peer-row td { padding: 0 0 6px 22px; border-bottom: 1px solid var(--border); }
+.table tbody tr.peer-row:last-child td { border-bottom: none; }
+.table tbody tr.peer-row:hover { background: transparent; }
+.table.peers { margin: 4px 0 0; }
+.table.peers th { font-size: 11px; padding: 4px 8px; }
+.table.peers td { font-size: 12px; padding: 4px 8px; }
+.table.peers thead th { border-bottom: 1px solid var(--border); }
+
 /* --- Throughput chart / range selector / legend --- */
 .card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; flex-wrap: wrap; }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--muted); }

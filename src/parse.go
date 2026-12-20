@@ -965,6 +965,228 @@ func countWireguardPeers(text string) int {
 }
 
 // ---------------------------------------------------------------------------
+// WireGuard peers (`show interfaces wireguard <if> summary`)
+//
+// The summary prints the interface block (description, public key, listening
+// port) and then one indented block per configured peer:
+//
+//	interface: wg01
+//	  description: VPN-to-wg01
+//	  public key: <pub>
+//	  private key: (hidden)
+//	  listening port: 52891
+//
+//	  peer: site-b
+//	    public key: <pub>
+//	    latest handshake: 0:01:51
+//	    status: active
+//	    endpoint: 198.51.100.7:58832
+//	    allowed ips: 192.0.2.0/23, 0.0.0.0/0
+//	    transfer: 6 GB received, 200 GB sent
+//
+// The fields below `latest handshake`/`transfer` are only printed when they are
+// known, so a peer that never connected carries neither. The interface-level
+// fields before the first peer - and the private key, which the router prints
+// as "(hidden)" anyway - are never surfaced.
+// ---------------------------------------------------------------------------
+
+// wgPeer is one runtime peer of a WireGuard interface.
+type wgPeer struct {
+	Name             string
+	Endpoint         string
+	AllowedIPs       string
+	Status           string
+	HandshakeSeconds int64
+	HandshakeKnown   bool
+	RxBytes          int64
+	TxBytes          int64
+	HasTransfer      bool
+}
+
+// wgHandshakeUp is the handshake age up to which a peer counts as up: while
+// traffic flows WireGuard rekeys well within this window.
+const wgHandshakeUp = 3 * time.Minute
+
+// Up reports whether the peer is carrying traffic: it has handshaken recently
+// enough. A peer without a handshake (never connected) is never up.
+func (p wgPeer) Up() bool {
+	return p.HandshakeKnown && time.Duration(p.HandshakeSeconds)*time.Second <= wgHandshakeUp
+}
+
+// parseWireguardSummary parses the per-peer blocks of `show interfaces
+// wireguard <if> summary` (one block per peer, opened by a "peer: <name>"
+// line).
+func parseWireguardSummary(text string) []wgPeer {
+	var peers []wgPeer
+	cur := -1 // index of the peer the current line belongs to, -1 before the first
+	for _, line := range splitLines(text) {
+		t := strings.TrimSpace(line)
+		if name, ok := strings.CutPrefix(t, "peer:"); ok {
+			name = strings.TrimSpace(name)
+			if name == "" {
+				cur = -1
+				continue
+			}
+			peers = append(peers, wgPeer{Name: name})
+			cur = len(peers) - 1
+			continue
+		}
+		if cur < 0 {
+			continue // interface-level field, before the first peer
+		}
+		key, val, isPair := strings.Cut(t, ":")
+		if !isPair {
+			continue
+		}
+		key, val = strings.ToLower(strings.TrimSpace(key)), strings.TrimSpace(val)
+		p := &peers[cur]
+		switch key {
+		case "endpoint":
+			p.Endpoint = val
+		case "allowed ips":
+			// Multiple allowed-ips are printed comma-separated on one line;
+			// keep appending when the router spreads them over several lines.
+			p.AllowedIPs = joinList(p.AllowedIPs, val)
+		case "status":
+			p.Status = val
+		case "latest handshake":
+			if secs, ok := parseHandshakeDuration(val); ok {
+				p.HandshakeSeconds, p.HandshakeKnown = secs, true
+			}
+		case "transfer":
+			if rx, tx, ok := parseTransfer(val); ok {
+				p.RxBytes, p.TxBytes, p.HasTransfer = rx, tx, true
+			}
+		}
+	}
+	return peers
+}
+
+// joinList appends b to the comma-separated list a.
+func joinList(a, b string) string {
+	switch {
+	case a == "":
+		return b
+	case b == "":
+		return a
+	}
+	return a + ", " + b
+}
+
+var (
+	clockDurationRe = regexp.MustCompile(`^(\d+):([0-5]\d):([0-5]\d)$`)
+	handshakePartRe = regexp.MustCompile(`^(\d+)\s*(weeks?|days?|hours?|minutes?|seconds?)$`)
+	byteSizeRe      = regexp.MustCompile(`^([\d.]+)\s*([A-Za-z]+)$`)
+)
+
+// parseHandshakeDuration parses the "latest handshake" age, in seconds. VyOS
+// prints it either as a clock ("0:01:51") or in words ("1 day, 2 hours"),
+// optionally followed by "ago"; both are accepted (best effort).
+func parseHandshakeDuration(s string) (int64, bool) {
+	s = strings.ToLower(strings.TrimSpace(s))
+	s = strings.TrimSpace(strings.TrimSuffix(s, "ago"))
+	if s == "" {
+		return 0, false
+	}
+	if m := clockDurationRe.FindStringSubmatch(s); m != nil {
+		h, _ := strconv.Atoi(m[1])
+		mi, _ := strconv.Atoi(m[2])
+		sec, _ := strconv.Atoi(m[3])
+		return int64(h*3600 + mi*60 + sec), true
+	}
+	total := int64(0)
+	found := false
+	for _, part := range strings.Split(s, ",") {
+		m := handshakePartRe.FindStringSubmatch(strings.TrimSpace(part))
+		if m == nil {
+			continue
+		}
+		n, err := strconv.Atoi(m[1])
+		if err != nil {
+			continue
+		}
+		var unit int64
+		switch strings.TrimSuffix(m[2], "s") {
+		case "week":
+			unit = 7 * 86400
+		case "day":
+			unit = 86400
+		case "hour":
+			unit = 3600
+		case "minute":
+			unit = 60
+		case "second":
+			unit = 1
+		default:
+			continue
+		}
+		total += int64(n) * unit
+		found = true
+	}
+	return total, found
+}
+
+// parseByteSize parses a "<number> <unit>" size. VyOS prints binary units as
+// "KiB/MiB/GiB/TiB" and also as "KB/MB/GB/TB"; both are read as powers of 1024.
+func parseByteSize(s string) (int64, bool) {
+	m := byteSizeRe.FindStringSubmatch(strings.TrimSpace(s))
+	if m == nil {
+		return 0, false
+	}
+	v, err := strconv.ParseFloat(m[1], 64)
+	if err != nil {
+		return 0, false
+	}
+	mult, ok := byteUnitMultiplier(m[2])
+	if !ok {
+		return 0, false
+	}
+	return int64(v * float64(mult)), true
+}
+
+func byteUnitMultiplier(unit string) (int64, bool) {
+	switch strings.ToUpper(strings.TrimSpace(unit)) {
+	case "B":
+		return 1, true
+	case "KB", "KIB":
+		return 1 << 10, true
+	case "MB", "MIB":
+		return 1 << 20, true
+	case "GB", "GIB":
+		return 1 << 30, true
+	case "TB", "TIB":
+		return 1 << 40, true
+	case "PB", "PIB":
+		return 1 << 50, true
+	}
+	return 0, false
+}
+
+// parseTransfer parses the per-peer counters "6 GB received, 200 GB sent" into
+// received (rx) and sent (tx) bytes.
+func parseTransfer(s string) (rx, tx int64, ok bool) {
+	for _, part := range strings.Split(s, ",") {
+		fields := strings.Fields(part)
+		if len(fields) < 2 {
+			continue
+		}
+		size := strings.Join(fields[:len(fields)-1], " ")
+		n, valid := parseByteSize(size)
+		switch strings.ToLower(fields[len(fields)-1]) {
+		case "received":
+			if valid {
+				rx, ok = n, true
+			}
+		case "sent":
+			if valid {
+				tx, ok = n, true
+			}
+		}
+	}
+	return rx, tx, ok
+}
+
+// ---------------------------------------------------------------------------
 // Ping (`/ping`)
 // ---------------------------------------------------------------------------
 

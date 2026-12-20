@@ -24,8 +24,12 @@ type fakeRouter struct {
 	wireguard string
 	counters  string // answered for any "interfaces ethernet|wireguard <dev>"
 	peers     string // answered for any "interfaces wireguard <dev> peers"
-	pingOut   string
-	key       string
+	summary   string // answered for any "interfaces wireguard <dev> summary"
+	// summaryErr makes the summary command answer `success: false`, like a
+	// VyOS release that does not have the subcommand.
+	summaryErr bool
+	pingOut    string
+	key        string
 
 	mutex sync.Mutex // guards the mutable fields and the recorded paths
 	extra map[string]string
@@ -85,6 +89,13 @@ func (f *fakeRouter) handler() http.HandlerFunc {
 			f.t.Errorf("unexpected op %q - the dashboard must only run show commands", req.Op)
 		}
 		cmd := strings.Join(req.Path, " ")
+		if f.summaryErr && strings.HasSuffix(cmd, " summary") {
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(map[string]any{"success": false, "error": "Invalid command", "data": nil}); err != nil {
+				f.t.Errorf("could not encode the fake error: %v", err)
+			}
+			return
+		}
 		out, ok := map[string]string{
 			"ip route":             f.routes,
 			"vrrp":                 showVrrpFor(f.vrrp),
@@ -104,6 +115,8 @@ func (f *fakeRouter) handler() http.HandlerFunc {
 				out, ok = f.counters, true
 			case strings.HasPrefix(cmd, "interfaces wireguard ") && strings.HasSuffix(cmd, " peers"):
 				out, ok = f.peers, true
+			case strings.HasPrefix(cmd, "interfaces wireguard ") && strings.HasSuffix(cmd, " summary"):
+				out, ok = f.summary, true
 			case strings.HasPrefix(cmd, "interfaces wireguard "):
 				out, ok = f.counters, true
 			}

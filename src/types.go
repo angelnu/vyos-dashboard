@@ -123,15 +123,37 @@ type LatencyPoint struct {
 	LossPct  float64   `json:"lossPct"`
 }
 
-// TunnelView is one WireGuard tunnel interface.
+// TunnelView is one WireGuard tunnel interface with its runtime peers.
 type TunnelView struct {
-	Name        string  `json:"name"`
-	Up          bool    `json:"up"`
-	Peers       int     `json:"peers"`
-	RxBps       float64 `json:"rxBps"`
-	TxBps       float64 `json:"txBps"`
-	State       string  `json:"state,omitempty"`
-	Description string  `json:"description,omitempty"`
+	Name string `json:"name"`
+	Up   bool   `json:"up"`
+	// PeerCount is the peer count of the interface. It equals len(Peers)
+	// whenever the summary is available; on a VyOS that does not support the
+	// summary subcommand it falls back to `show interfaces wireguard <if>
+	// peers` and Peers stays empty.
+	PeerCount int `json:"peerCount"`
+	// Peers are the runtime peers of the interface, from `show interfaces
+	// wireguard <if> summary`. Always a list (empty when unknown).
+	Peers       []PeerView `json:"peers"`
+	RxBps       float64    `json:"rxBps"`
+	TxBps       float64    `json:"txBps"`
+	State       string     `json:"state,omitempty"`
+	Description string     `json:"description,omitempty"`
+}
+
+// PeerView is one WireGuard peer. HandshakeSeconds is only meaningful when
+// HandshakeKnown is true; a peer that never connected has no handshake (and no
+// transfer). Up means a handshake within the last three minutes.
+type PeerView struct {
+	Name             string `json:"name"`
+	Endpoint         string `json:"endpoint,omitempty"`
+	AllowedIPs       string `json:"allowedIPs,omitempty"`
+	Status           string `json:"status,omitempty"`
+	Up               bool   `json:"up"`
+	HandshakeKnown   bool   `json:"handshakeKnown"`
+	HandshakeSeconds int64  `json:"handshakeSeconds"`
+	RxBytes          int64  `json:"rxBytes"`
+	TxBytes          int64  `json:"txBytes"`
 }
 
 // ThroughputResponse is the complete answer of GET /api/throughput.
