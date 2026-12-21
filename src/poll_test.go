@@ -10,7 +10,7 @@ import (
 )
 
 // fakeRouter implements just enough of the VyOS HTTP API to drive the
-// dashboard: GET /info, POST /show and POST /ping. Any other endpoint - in
+// dashboard: GET /info and POST /show. Any other endpoint - in
 // particular every write endpoint - fails the test, which makes this an
 // executable guard for the read-only promise of the dashboard.
 type fakeRouter struct {
@@ -28,14 +28,12 @@ type fakeRouter struct {
 	// summaryErr makes the summary command answer `success: false`, like a
 	// VyOS release that does not have the subcommand.
 	summaryErr bool
-	pingOut    string
 	key        string
 
 	mutex sync.Mutex // guards the mutable fields and the recorded paths
 	extra map[string]string
 
 	paths []string
-	pings []string
 }
 
 // setCounters replaces the counters answered for interface commands.
@@ -50,7 +48,7 @@ func (f *fakeRouter) handler() http.HandlerFunc {
 		f.mutex.Lock()
 		defer f.mutex.Unlock()
 		f.paths = append(f.paths, r.URL.Path)
-		if r.URL.Path != "/info" && r.URL.Path != "/show" && r.URL.Path != "/ping" {
+		if r.URL.Path != "/info" && r.URL.Path != "/show" {
 			f.t.Errorf("read-only violation: the dashboard called %s", r.URL.Path)
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
@@ -61,21 +59,6 @@ func (f *fakeRouter) handler() http.HandlerFunc {
 		}
 		if got := r.PostFormValue("key"); got != f.key {
 			f.t.Errorf("api key not sent: got %q", got)
-		}
-		if r.URL.Path == "/ping" {
-			var req struct {
-				Op   string `json:"op"`
-				Host string `json:"host"`
-			}
-			if err := json.Unmarshal([]byte(r.PostFormValue("data")), &req); err != nil {
-				f.t.Errorf("malformed ping payload %q: %v", r.PostFormValue("data"), err)
-			}
-			if req.Op != "ping" {
-				f.t.Errorf("unexpected ping op %q", req.Op)
-			}
-			f.pings = append(f.pings, req.Host)
-			writeEnvelope(f.t, w, f.pingOut)
-			return
 		}
 
 		var req struct {
@@ -253,13 +236,13 @@ func TestPollOnceEndToEnd(t *testing.T) {
 		t.Fatalf("expected 3 flows on the first router, got %d", prim.Flows)
 	}
 
-	// The read-only promise: only /info, /show and /ping were ever called.
+	// The read-only promise: only /info and /show were ever called.
 	for _, f := range []*fakeRouter{first, second} {
 		if len(f.paths) == 0 {
 			t.Fatal("no request recorded")
 		}
 		for _, p := range f.paths {
-			if p != "/info" && p != "/show" && p != "/ping" {
+			if p != "/info" && p != "/show" {
 				t.Fatalf("unexpected endpoint called: %s", p)
 			}
 		}

@@ -57,7 +57,6 @@ func (a *App) handleStatus(w http.ResponseWriter, _ *http.Request) {
 			History:      []SwitchEvent{},
 			Clients:      []ClientView{},
 			Routers:      []RouterView{},
-			Latency:      []LatencyView{},
 			Tunnels:      []TunnelView{},
 		}
 	}

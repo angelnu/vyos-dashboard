@@ -14,9 +14,6 @@ import (
 // router, so a stuck router delays its own data, never the dashboard.
 const requestTimeout = 15 * time.Second
 
-// pingCount is how many ICMP probes one latency sample sends.
-const pingCount = 3
-
 // routerClient wraps the VyOS HTTP API client of one router.
 //
 // The dashboard is STRICTLY READ-ONLY. Only these endpoints are ever called:
@@ -24,16 +21,14 @@ const pingCount = 3
 //	GET /info                          - client.Info.Get
 //	POST /retrieve (showConfig/…)      - client.Config.ShowAny / Show / ReturnValues / Exists
 //	POST /show (op-mode show)          - client.OpMode.Show
-//	POST /ping (diagnostic ping)       - client.Diagnostics.Ping
 //
 // The write endpoints of the VyOS API (/configure, /config-file,
 // /configure-section, /reboot, /poweroff, /image, /import-pki, /reset, /renew,
 // /reconnect, /generate) are deliberately never touched: the wrapper only
-// exposes the four read entry points below, and the services that would use
+// exposes the three read entry points below, and the services that would use
 // them (client.Config.Set/Delete, client.Sections, client.System,
 // client.Images, client.ContainerImages, client.OpMode.Generate/Reset/… ) are
-// never referenced. /ping sends ICMP probes only - it does not change the
-// router configuration.
+// never referenced.
 type routerClient struct {
 	name string
 	url  string
@@ -61,12 +56,6 @@ func (rc *routerClient) info(ctx context.Context) (*client.Info, error) {
 // show runs a read-only op-mode command (`show <path...>`).
 func (rc *routerClient) show(ctx context.Context, path ...string) (string, error) {
 	return rc.c.OpMode.Show(ctx, path)
-}
-
-// ping runs an ICMP ping to host (read-only diagnostic, `/ping`) and returns
-// the free-text output. count <= 0 lets the router use its default.
-func (rc *routerClient) ping(ctx context.Context, host string, count int) (string, error) {
-	return rc.c.Diagnostics.Ping(ctx, host, count, "")
 }
 
 // interfaceCounters reads the cumulative counters of one interface. WireGuard

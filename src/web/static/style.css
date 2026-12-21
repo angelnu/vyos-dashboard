@@ -149,5 +149,3 @@ footer code { font-family: var(--mono); color: var(--text); background: var(--pa
 .table th.sortable:hover { color: var(--text); }
 .table th.sorted-asc::after { content: " \25B2"; font-size: 9px; }
 .table th.sorted-desc::after { content: " \25BC"; font-size: 9px; }
-
-.spark { display: inline-block; vertical-align: middle; }

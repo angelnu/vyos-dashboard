@@ -37,29 +37,6 @@ func TestParseInterfaceCounters(t *testing.T) {
 	}
 }
 
-func TestParsePing(t *testing.T) {
-	text := "PING 198.51.100.1 (198.51.100.1) 56(84) bytes of data.\n" +
-		"64 bytes from 198.51.100.1: icmp_seq=1 ttl=64 time=0.637 ms\n" +
-		"64 bytes from 198.51.100.1: icmp_seq=2 ttl=64 time=0.236 ms\n" +
-		"\n--- 198.51.100.1 ping statistics ---\n" +
-		"3 packets transmitted, 3 received, 0% packet loss, time 2057ms\n" +
-		"rtt min/avg/max/mdev = 0.236/0.375/0.637/0.185 ms\n"
-	avg, loss, ok := parsePing(text)
-	if !ok || avg != 0.375 || loss != 0 {
-		t.Fatalf("parsePing = %v, %v, %v", avg, loss, ok)
-	}
-
-	// Full loss: no rtt line, 100% loss.
-	_, loss, ok = parsePing("--- 203.0.113.1 ping statistics ---\n3 packets transmitted, 0 received, 100% packet loss, time 2041ms\n")
-	if !ok || loss != 100 {
-		t.Fatalf("expected 100%% loss, got %v, %v", loss, ok)
-	}
-
-	if _, _, ok := parsePing("not a ping output"); ok {
-		t.Fatal("garbage must not parse as a ping")
-	}
-}
-
 func TestParseWireguardInterfacesAndPeers(t *testing.T) {
 	table := "Codes: S - State, L - Link, u - Up, D - Down, A - Admin Down\n" +
 		textTable(
@@ -345,71 +322,16 @@ func TestTunnelsConfiguredButDown(t *testing.T) {
 	}
 }
 
-func TestSampleLatency(t *testing.T) {
-	f := &fakeRouter{
-		t: t, version: "VyOS 2026.11", host: "vyos-edge1", key: "key1", vrrp: "MASTER",
-		pingOut: "PING 198.51.100.1 (198.51.100.1) 56(84) bytes of data.\n" +
-			"64 bytes from 198.51.100.1: icmp_seq=1 ttl=64 time=0.3 ms\n" +
-			"\n--- 198.51.100.1 ping statistics ---\n" +
-			"3 packets transmitted, 3 received, 0% packet loss, time 2009ms\n" +
-			"rtt min/avg/max/mdev = 0.236/0.375/0.637/0.185 ms\n",
-	}
-	srv := httptest.NewServer(f.handler())
-	defer srv.Close()
-
-	cfg := metricsConfig(t, srv.URL,
-		`[{"nextHop":"198.51.100.1","label":"primary"},{"nextHop":"203.0.113.1","label":"secondary","pingTarget":"1.1.1.1"}]`, "")
-	app, err := NewApp(cfg)
-	if err != nil {
-		t.Fatalf("NewApp: %v", err)
-	}
-	rc := app.routers[0]
-	t0 := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
-
-	views := app.sampleLatency(t.Context(), rc, t0)
-	if len(views) != 2 {
-		t.Fatalf("expected 2 latency views, got %+v", views)
-	}
-	if views[0].Label != uplinkPrimaryLabel || views[0].Target != uplinkPrimaryNextHop {
-		t.Fatalf("unexpected first view: %+v", views[0])
-	}
-	if views[0].RttMsAvg != 0.375 || views[0].LossPct != 0 || len(views[0].History) != 1 {
-		t.Fatalf("unexpected latency: %+v", views[0])
-	}
-	// The second uplink uses its explicit ping target.
-	if views[1].Target != "1.1.1.1" {
-		t.Fatalf("expected the override ping target, got %q", views[1].Target)
-	}
-
-	// 30s later: not due, no new ping and the last value is still returned.
-	before := len(f.pings)
-	views = app.sampleLatency(t.Context(), rc, t0.Add(30*time.Second))
-	if len(f.pings) != before {
-		t.Fatalf("a ping was sent before the interval elapsed (%d -> %d)", before, len(f.pings))
-	}
-	if len(views[0].History) != 1 || views[0].RttMsAvg != 0.375 {
-		t.Fatalf("stale view changed: %+v", views[0])
-	}
-
-	// 61s later: due again, a second point is appended.
-	views = app.sampleLatency(t.Context(), rc, t0.Add(61*time.Second))
-	if len(views[0].History) != 2 {
-		t.Fatalf("expected a second latency point: %+v", views[0])
-	}
-}
-
 func TestSamplesPersistedAndReloaded(t *testing.T) {
 	cfg := testConfig(t)
-	app := &App{cfg: cfg, samples: map[string]*sampleSeries{}, latency: map[string]*latencySeries{}}
+	app := &App{cfg: cfg, samples: map[string]*sampleSeries{}}
 	now := time.Now().UTC()
 
 	s := app.seriesFor(counterTarget{key: "uplink:primary", label: uplinkPrimaryLabel, kind: "uplink", dev: "eth1"})
 	s.add(now, 100, 200)
-	app.latencySeriesFor(uplinkPrimaryLabel).History = append(app.latencySeriesFor(uplinkPrimaryLabel).History,
-		LatencyPoint{Time: now, RttMsAvg: 0.5, LossPct: 0})
 	app.saveSamples()
 
-	restarted := &App{cfg: cfg, samples: map[string]*sampleSeries{}, latency: map[string]*latencySeries{}}
+	restarted := &App{cfg: cfg, samples: map[string]*sampleSeries{}}
 	if err := restarted.loadSamples(cfg.SampleFile()); err != nil {
 		t.Fatalf("loadSamples: %v", err)
 	}
@@ -418,9 +340,6 @@ func TestSamplesPersistedAndReloaded(t *testing.T) {
 	}
 	if restarted.samples["uplink:primary"].Raw[0].RxBps != 100 {
 		t.Fatalf("restored sample is wrong: %+v", restarted.samples["uplink:primary"].Raw[0])
-	}
-	if len(restarted.latency[uplinkPrimaryLabel].History) != 1 {
-		t.Fatalf("latency history not restored: %+v", restarted.latency)
 	}
 	// A restored series must skip exactly one delta (no phantom spike).
 	if restarted.samples["uplink:primary"].base.set {

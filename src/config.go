@@ -44,9 +44,6 @@ type Uplink struct {
 	// throughput graph (e.g. "eth1" or "eth0.2"). Optional: without it the
 	// uplink still shows its state, but no throughput series is recorded.
 	Interface string `json:"interface"`
-	// PingTarget is the host pinged for the latency series. It defaults to
-	// NextHop (the next-hop always answers and adds no internet dependency).
-	PingTarget string `json:"pingTarget"`
 }
 
 // Config is the complete runtime configuration of the dashboard. Everything is
@@ -71,7 +68,7 @@ type Config struct {
 	ListenAddr   string
 
 	// DataDir is optional. When set, the failover history is persisted to
-	// <DataDir>/failover-history.json and the throughput/latency samples to
+	// <DataDir>/failover-history.json and the throughput samples to
 	// <DataDir>/samples.json, both reloaded on start.
 	DataDir string
 }
@@ -132,15 +129,6 @@ func resolveUplinkLabels(uplinks []Uplink, descriptions map[string]string) []Upl
 	return out
 }
 
-// UplinkPingTarget returns the host to ping for the latency series of an
-// uplink: the explicit pingTarget when set, the next-hop otherwise.
-func (u Uplink) UplinkPingTarget() string {
-	if u.PingTarget != "" {
-		return u.PingTarget
-	}
-	return u.NextHop
-}
-
 // DataFile returns the path of the persisted failover history, or "" when no
 // DATA_DIR is configured.
 func (c Config) DataFile() string {
@@ -150,8 +138,8 @@ func (c Config) DataFile() string {
 	return strings.TrimRight(c.DataDir, "/") + "/failover-history.json"
 }
 
-// SampleFile returns the path of the persisted throughput/latency samples, or
-// "" when no DATA_DIR is configured.
+// SampleFile returns the path of the persisted throughput samples, or ""
+// when no DATA_DIR is configured.
 func (c Config) SampleFile() string {
 	if c.DataDir == "" {
 		return ""
@@ -201,16 +189,12 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 		u.NextHop = strings.TrimSpace(u.NextHop)
 		u.Label = strings.TrimSpace(u.Label)
 		u.Interface = strings.TrimSpace(u.Interface)
-		u.PingTarget = strings.TrimSpace(u.PingTarget)
 		if u.NextHop == "" {
 			return Config{}, fmt.Errorf("VYOS_UPLINKS[%d]: \"nextHop\" is required", i)
 		}
 		// An empty label is kept empty: the display name is resolved per poll
 		// from the interface description the routers report (see
 		// resolveUplinks), and only falls back to the next-hop.
-		if u.PingTarget == "" {
-			u.PingTarget = u.NextHop
-		}
 		if seenUplink[u.NextHop] {
 			return Config{}, fmt.Errorf("VYOS_UPLINKS: next-hop %s is listed twice", u.NextHop)
 		}

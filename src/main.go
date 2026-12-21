@@ -43,9 +43,6 @@ func main() {
 		if u.Interface != "" {
 			detail += ", interface " + u.Interface
 		}
-		if u.PingTarget != u.NextHop {
-			detail += ", ping " + u.PingTarget
-		}
 		// Without an explicit label the name is resolved per poll from the
 		// interface description; before the first poll the next-hop is the
 		// only name known here.
@@ -65,7 +62,7 @@ func main() {
 		log.Printf("failover history file: %s", file)
 	}
 	if file := cfg.SampleFile(); file != "" {
-		log.Printf("throughput/latency sample file: %s", file)
+		log.Printf("throughput sample file: %s", file)
 	}
 
 	app.Start(ctx)

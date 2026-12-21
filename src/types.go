@@ -21,7 +21,6 @@ type StatusResponse struct {
 	Clients        []ClientView  `json:"clients"`
 	BytesAccounted bool          `json:"bytesAccounted"`
 	Routers        []RouterView  `json:"routers"`
-	Latency        []LatencyView `json:"latency"`
 	Tunnels        []TunnelView  `json:"tunnels"`
 	Errors         []string      `json:"errors,omitempty"`
 }
@@ -104,23 +103,6 @@ type ClientView struct {
 type ProtoCount struct {
 	Protocol string `json:"protocol"`
 	Count    int    `json:"count"`
-}
-
-// LatencyView is the current latency of one uplink plus the history used for
-// its sparkline.
-type LatencyView struct {
-	Label    string         `json:"label"`
-	Target   string         `json:"target"`
-	RttMsAvg float64        `json:"rttMsAvg"`
-	LossPct  float64        `json:"lossPct"`
-	History  []LatencyPoint `json:"history"`
-}
-
-// LatencyPoint is one latency sample (round-trip time average and packet loss).
-type LatencyPoint struct {
-	Time     time.Time `json:"t"`
-	RttMsAvg float64   `json:"rttMsAvg"`
-	LossPct  float64   `json:"lossPct"`
 }
 
 // TunnelView is one WireGuard tunnel interface with its runtime peers.

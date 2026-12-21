@@ -35,11 +35,8 @@ type App struct {
 	// mutated - by every poll, so readers may keep the slice they read.
 	uplinks []Uplink
 
-	// samples is the throughput history per series key, latency the ping
-	// history per uplink label; lastPing throttles the latency polling.
-	samples  map[string]*sampleSeries
-	latency  map[string]*latencySeries
-	lastPing time.Time
+	// samples is the throughput history per series key.
+	samples map[string]*sampleSeries
 }
 
 // NewApp builds the application from the configuration.
@@ -47,7 +44,6 @@ func NewApp(cfg Config) (*App, error) {
 	a := &App{
 		cfg:     cfg,
 		samples: map[string]*sampleSeries{},
-		latency: map[string]*latencySeries{},
 	}
 	for _, r := range cfg.Routers {
 		a.routers = append(a.routers, newRouterClient(r.Name, r.URL, r.Key))
@@ -89,8 +85,7 @@ func (a *App) Start(ctx context.Context) {
 }
 
 // pollOnce reads all routers (in parallel - they are independent HTTP APIs) and
-// replaces the published status. It also samples the throughput counters and,
-// at their own cadence, the uplink latency.
+// replaces the published status. It also samples the throughput counters.
 func (a *App) pollOnce(ctx context.Context) {
 	snaps := make([]routerSnapshot, len(a.routers))
 	var wg sync.WaitGroup
@@ -115,8 +110,8 @@ func (a *App) pollOnce(ctx context.Context) {
 	now := time.Now().UTC()
 	status := a.buildStatus(snaps, now)
 
-	// Throughput and latency are read from the router that carries the traffic
-	// (the VRRP MASTER), so the counters are coherent across polls.
+	// Throughput is read from the router that carries the traffic (the VRRP
+	// MASTER), so the counters are coherent across polls.
 	active := a.activeRouter(snaps, status)
 	targets := a.counterTargets(status.Tunnels)
 	rates := a.sampleThroughput(ctx, active, targets, now)
@@ -126,7 +121,6 @@ func (a *App) pollOnce(ctx context.Context) {
 			status.Tunnels[i].TxBps = rate.TxBps
 		}
 	}
-	status.Latency = a.sampleLatency(ctx, active, now)
 	if len(targets) > 0 {
 		a.saveSamples()
 	}
@@ -242,7 +236,6 @@ func (a *App) buildStatus(snaps []routerSnapshot, now time.Time) StatusResponse 
 		a.observeWan(status.ActiveWan, now)
 	}
 	status.Tunnels = a.tunnelViews(snaps, status.ActiveWan)
-	status.Latency = []LatencyView{}
 	status.History = a.historyCopy()
 	// lastSwitch is the newest real failover - the initial observation of a
 	// freshly started dashboard is not one.

@@ -54,7 +54,7 @@
     </article>
   </section>
 
-  <section class="grid grid-wan">
+  <section>
     <article class="card">
       <h2>WAN throughput</h2>
       <div class="card-head">
@@ -68,16 +68,6 @@
       <div class="chart" id="throughput-chart">
         <div class="empty">waiting for samples&hellip;</div>
       </div>
-    </article>
-
-    <article class="card">
-      <h2>Latency</h2>
-      <table class="table compact" id="latency-table">
-        <thead>
-          <tr><th>Uplink</th><th>Target</th><th class="num">RTT avg</th><th class="num">Loss</th><th>recent</th></tr>
-        </thead>
-        <tbody></tbody>
-      </table>
     </article>
   </section>
 
@@ -126,7 +116,7 @@
 </main>
 
 <footer>
-  <span>Read-only: <code>/info</code>, <code>/retrieve</code>, <code>/show</code>, <code>/ping</code> &mdash; no configuration endpoint is ever called.</span>
+  <span>Read-only: <code>/info</code>, <code>/retrieve</code>, <code>/show</code> &mdash; no configuration endpoint is ever called.</span>
 </footer>
 
 <script src="/static/app.js"></script>

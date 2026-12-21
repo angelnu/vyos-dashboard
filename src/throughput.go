@@ -178,12 +178,10 @@ type counterTarget struct {
 	dev   string
 }
 
-// samplesFile is the on-disk format of the persisted throughput and latency
-// history.
+// samplesFile is the on-disk format of the persisted throughput history.
 type samplesFile struct {
-	UpdatedAt time.Time                 `json:"updatedAt"`
-	Series    map[string]*sampleSeries  `json:"series"`
-	Latency   map[string]*latencySeries `json:"latency,omitempty"`
+	UpdatedAt time.Time                `json:"updatedAt"`
+	Series    map[string]*sampleSeries `json:"series"`
 }
 
 // seriesFor returns the series of a target, creating it when it is new.
@@ -287,15 +285,15 @@ func (a *App) Throughput(rng string) ThroughputResponse {
 	return ThroughputResponse{Range: rng, GeneratedAt: time.Now().UTC(), Series: series}
 }
 
-// saveSamples persists the throughput and latency history (best effort - the
-// dashboard keeps working when DATA_DIR is not writable).
+// saveSamples persists the throughput history (best effort - the dashboard
+// keeps working when DATA_DIR is not writable).
 func (a *App) saveSamples() {
 	file := a.cfg.SampleFile()
 	if file == "" {
 		return
 	}
 	a.mu.RLock()
-	payload := samplesFile{UpdatedAt: time.Now().UTC(), Series: a.samples, Latency: a.latency}
+	payload := samplesFile{UpdatedAt: time.Now().UTC(), Series: a.samples}
 	data, err := json.Marshal(payload)
 	a.mu.RUnlock()
 	if err != nil {
@@ -316,8 +314,8 @@ func (a *App) saveSamples() {
 	}
 }
 
-// loadSamples restores the throughput and latency history and prunes it to the
-// current retention windows.
+// loadSamples restores the throughput history and prunes it to the current
+// retention windows.
 func (a *App) loadSamples(file string) error {
 	data, err := os.ReadFile(file)
 	if err != nil {
@@ -332,9 +330,6 @@ func (a *App) loadSamples(file string) error {
 	}
 	if payload.Series != nil {
 		a.samples = payload.Series
-	}
-	if payload.Latency != nil {
-		a.latency = payload.Latency
 	}
 	now := time.Now()
 	for _, s := range a.samples {

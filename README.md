@@ -6,7 +6,6 @@ It answers the questions you ask when a multi-WAN setup misbehaves:
 - Which uplink is currently active, since when, and which router carries it?
 - When did the last failover happen, and what is the failover history?
 - How much traffic does each WAN uplink move, over the last hour, day and month?
-- How is the latency of each uplink (round-trip time and packet loss)?
 - Are the WireGuard tunnels up, which peers belong to them, which peer is
   currently connected and how much does each peer move?
 - Which clients are connected (DHCP leases), how much traffic do they generate
@@ -21,20 +20,18 @@ version that prints those tables works.
 
 ## Read-only by design
 
-The dashboard only ever calls four endpoints of the VyOS HTTP API:
+The dashboard only ever calls three endpoints of the VyOS HTTP API:
 
 | Endpoint | Method | Used for |
 | --- | --- | --- |
 | `/info` | GET | version, hostname, banner (`Info.Get`) |
 | `/retrieve` | POST | `showConfig`, `returnValues`, `exists` (`Config.ShowAny/ReturnValues/Exists`) |
 | `/show` | POST | `show ip route`, `show vrrp`, `show dhcp server leases`, `show conntrack table ipv4`, `show interfaces`, `show interfaces ethernet\|wireguard <dev>`, `show interfaces wireguard <dev> peers`, `show interfaces wireguard <dev> summary` (`OpMode.Show`) |
-| `/ping` | POST | ICMP probes for the uplink latency (`Diagnostics.Ping`, op-mode `ping`) |
 
 Every write endpoint of the API (`/configure`, `/config-file`,
 `/configure-section`, `/reboot`, `/poweroff`, `/image`, `/import-pki`, `/reset`,
-`/renew`, `/reconnect`, `/generate`) is deliberately never touched. `/ping` only
-sends ICMP probes; it cannot change the router configuration. The wrapper in
-`src/vyos.go` exposes only the four read entry points, and the unit tests
+`/renew`, `/reconnect`, `/generate`) is deliberately never touched. The wrapper in
+`src/vyos.go` exposes only the three read entry points, and the unit tests
 enforce the promise: the integration test drives the dashboard against a fake
 VyOS API that fails the test if any other endpoint is called.
 
@@ -76,7 +73,7 @@ typo in the configuration fails at startup instead of being ignored.
 ```json
 [
   {"nextHop": "198.51.100.1", "label": "primary", "interface": "eth1"},
-  {"nextHop": "203.0.113.1", "label": "secondary", "interface": "eth0.2", "pingTarget": "203.0.113.1"}
+  {"nextHop": "203.0.113.1", "label": "secondary", "interface": "eth0.2"}
 ]
 ```
 
@@ -87,14 +84,12 @@ typo in the configuration fails at startup instead of being ignored.
   that interface has no description either.
 - `interface` – the local device whose RX/TX counters are sampled for the
   throughput graph (`eth1`, `eth0.2`, …). Optional: without it the uplink still
-  shows its state and latency, but no throughput series is recorded.
-- `pingTarget` – the host pinged for the latency series; defaults to `nextHop`
-  (the next-hop always answers, so it needs no internet access).
+  shows its state, but no throughput series is recorded.
 
 An uplink's name is read from the router itself: `show interfaces` (already
 polled every cycle, over the HTTP API, no SSH) carries a `Description` column,
 and that description of the uplink's `interface` becomes the name shown for the
-Active WAN, the latency rows, the throughput legend and the failover history.
+Active WAN, the throughput legend and the failover history.
 `label` overrides it. The precedence is therefore:
 
 1. `label` from `VYOS_UPLINKS`, when it is set.
@@ -160,7 +155,7 @@ is set, otherwise the `description` of the uplink's `interface` as reported by
   `origBytes + replyBytes` (everything the client sent plus received) and is
   sortable like the other byte columns.
 
-## Throughput, latency and tunnels
+## Throughput and tunnels
 
 ### Uplink throughput
 
@@ -178,13 +173,6 @@ baseline is deliberately not persisted, so a restart skips one delta instead of
 reporting a bogus spike). `GET /api/throughput?range=1h|24h|30d` serves the
 series; the dashboard draws them as a hand-rolled SVG chart (no external
 library, no CDN) with download (RX) and upload (TX) per uplink.
-
-### Uplink latency
-
-Every 60 seconds each uplink is pinged (`/ping`, 3 probes) at its `pingTarget`
-(default: its next-hop) and the average round-trip time and packet loss are
-recorded. The current values and a small sparkline history are part of
-`/api/status` (`latency[]`).
 
 ### Tunnels (WireGuard)
 
@@ -212,7 +200,7 @@ which the router prints as `(hidden)` anyway - are never parsed or shown.
 | Path | Purpose |
 | --- | --- |
 | `/` | The dashboard (dark, auto-refreshes every poll interval) |
-| `/api/status` | JSON: `uplinks[]`, `routers[]`, `activeWan`, `lastSwitch`, `history[]`, `clients[]`, `latency[]`, `tunnels[]` (each tunnel carries `up`, `state`, `peerCount`, `peers[]` and `rxBps`/`txBps`) |
+| `/api/status` | JSON: `uplinks[]`, `routers[]`, `activeWan`, `lastSwitch`, `history[]`, `clients[]`, `tunnels[]` (each tunnel carries `up`, `state`, `peerCount`, `peers[]` and `rxBps`/`txBps`) |
 | `/api/throughput?range=1h\|24h\|30d` | JSON: throughput series per uplink/tunnel (`series[].points[] = {t, rxBps, txBps}`, bytes per second) |
 | `/healthz` | Liveness probe (always `200 ok` once the process serves) |
 | `/readyz` | Readiness probe (`503` until the first poll completed) |
@@ -250,7 +238,7 @@ pushing. Multi-arch: `linux/amd64`, `linux/arm64`.
 ## Kubernetes note
 
 The image is distroless and runs as `nonroot`, so mount `DATA_DIR` writable if
-you want the failover history and the throughput/latency samples to survive a
+you want the failover history and the throughput samples to survive a
 restart:
 
 ```yaml
@@ -290,10 +278,9 @@ src/go.mod                       module definition and dependencies
 src/main.go                      wiring, signals, HTTP server
 src/config.go                    environment configuration (routers, uplinks, wireguard)
 src/vyos.go                      read-only VyOS API wrapper + per-router snapshot
-src/parse.go                     parsers for the op-mode output (routes, leases, conntrack, interfaces, counters, wireguard, ping, VRRP)
+src/parse.go                     parsers for the op-mode output (routes, leases, conntrack, interfaces, counters, wireguard, VRRP)
 src/state.go                     polling, active-uplink/failover tracking, history persistence
 src/throughput.go                throughput sampling, three-resolution history, /api/throughput
-src/latency.go                   uplink ping sampling
 src/types.go                     JSON contract of /api/status and /api/throughput
 src/web.go                       HTTP handlers + embedded frontend
 src/web/                         index.html, static/style.css, static/app.js (chart, panels, sorting)
@@ -315,8 +302,7 @@ src/*_test.go                    parser, config, state, metrics and end-to-end (
 - Throughput counters are read per interface (`show interfaces ethernet <dev>`,
   the full `show interfaces` table carries no counters) from the VRRP MASTER
   router; when the active router changes the rate series restarts at that
-  router's counters. `rxBps`/`txBps` are **bytes** per second. The latency is
-  sampled every 60 seconds, independently of `POLL_INTERVAL`.
+  router's counters. `rxBps`/`txBps` are **bytes** per second.
 - A poll cycle must finish within `POLL_INTERVAL`: when the routers answer
   slowly, raise `POLL_INTERVAL` so the sampling cadence stays predictable.
 - WireGuard peers come from `show interfaces wireguard <if> summary` (no SSH).

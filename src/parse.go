@@ -1185,30 +1185,3 @@ func parseTransfer(s string) (rx, tx int64, ok bool) {
 	}
 	return rx, tx, ok
 }
-
-// ---------------------------------------------------------------------------
-// Ping (`/ping`)
-// ---------------------------------------------------------------------------
-
-var (
-	pingRttRe  = regexp.MustCompile(`rtt min/avg/max/(?:mdev|stddev) = [\d.]+/([\d.]+)/`)
-	pingLossRe = regexp.MustCompile(`([\d.]+)% packet loss`)
-)
-
-// parsePing extracts the average round-trip time (ms) and the packet loss (%)
-// from the output of the VyOS `/ping` endpoint.
-func parsePing(text string) (avgMs float64, lossPct float64, ok bool) {
-	if m := pingRttRe.FindStringSubmatch(text); m != nil {
-		if v, err := strconv.ParseFloat(m[1], 64); err == nil {
-			avgMs = v
-			ok = true
-		}
-	}
-	if m := pingLossRe.FindStringSubmatch(text); m != nil {
-		if v, err := strconv.ParseFloat(m[1], 64); err == nil {
-			lossPct = v
-			ok = true
-		}
-	}
-	return avgMs, lossPct, ok
-}

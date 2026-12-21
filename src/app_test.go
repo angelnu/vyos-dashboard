@@ -160,10 +160,8 @@ func TestLoadConfigUplinkExtrasAndWireguard(t *testing.T) {
 		case "VYOS_ROUTERS":
 			return `[{"url":"https://192.0.2.1","key":"k1"}]`
 		case "VYOS_UPLINKS":
-			// The first uplink uses the defaults (pingTarget = nextHop), the
-			// second overrides everything.
 			return `[{"nextHop":"198.51.100.1","label":"primary","interface":"eth1"},` +
-				`{"nextHop":"203.0.113.1","label":"secondary","interface":"eth0.2","pingTarget":"192.0.2.9"}]`
+				`{"nextHop":"203.0.113.1","label":"secondary","interface":"eth0.2"}]`
 		case "VYOS_WIREGUARD":
 			return `["wg01"]`
 		case "DATA_DIR":
@@ -175,10 +173,10 @@ func TestLoadConfigUplinkExtrasAndWireguard(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadConfig: %v", err)
 	}
-	if cfg.Uplinks[0].Interface != "eth1" || cfg.Uplinks[0].PingTarget != "198.51.100.1" {
+	if cfg.Uplinks[0].Interface != "eth1" || cfg.Uplinks[0].Label != "primary" {
 		t.Fatalf("uplink defaults wrong: %+v", cfg.Uplinks[0])
 	}
-	if cfg.Uplinks[1].Interface != "eth0.2" || cfg.Uplinks[1].UplinkPingTarget() != "192.0.2.9" {
+	if cfg.Uplinks[1].Interface != "eth0.2" || cfg.Uplinks[1].Label != "secondary" {
 		t.Fatalf("uplink override wrong: %+v", cfg.Uplinks[1])
 	}
 	if len(cfg.Wireguard) != 1 || cfg.Wireguard[0] != "wg01" {
@@ -408,10 +406,7 @@ func TestPollNamesUplinksFromInterfaceDescription(t *testing.T) {
 		t.Fatalf("expected the eth1 description in the status: %+v", status.Routers[0].Interfaces)
 	}
 
-	// The latency rows and the throughput series use the same resolved name.
-	if len(status.Latency) != 2 || status.Latency[0].Label != "Primary WAN" {
-		t.Fatalf("latency must use the resolved name: %+v", status.Latency)
-	}
+	// The throughput series use the same resolved name.
 	targets := app.counterTargets(nil)
 	if len(targets) != 2 || targets[0].key != "uplink:Primary WAN" || targets[0].label != "Primary WAN" ||
 		targets[1].key != "uplink:"+uplinkSecondaryNextHop {

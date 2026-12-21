@@ -324,7 +324,6 @@ function render(data) {
 
   renderActiveWan(data);
   renderFailover(data);
-  renderLatency(data);
   renderTunnels(data);
   renderRouters(data);
   renderClients(data);
@@ -529,58 +528,6 @@ function wireRangeSelector() {
     throughputRange = r;
     el.querySelectorAll("button").forEach(function (b) { b.classList.toggle("active", b === btn); });
     fetchThroughput();
-  });
-}
-
-/* ------------------------------------------------------------------ */
-/* Latency panel                                                       */
-/* ------------------------------------------------------------------ */
-
-function sparkline(history) {
-  var W = 130, H = 22, pad = 3;
-  var svg = svgEl("svg", { class: "spark", width: W, height: H, viewBox: "0 0 " + W + " " + H });
-  var pts = (history || []).filter(function (p) { return typeof p.rttMsAvg === "number"; });
-  if (pts.length < 2) {
-    var t = svgEl("text", { x: pad, y: H - 7 });
-    t.textContent = pts.length ? "\u2013" : "no data";
-    svg.appendChild(t);
-    return svg;
-  }
-  var vMax = 0;
-  pts.forEach(function (p) { vMax = Math.max(vMax, p.rttMsAvg); });
-  if (vMax <= 0) { vMax = 1; }
-  var step = (W - 2 * pad) / (pts.length - 1);
-  var d = pts.map(function (p, i) {
-    var xx = pad + i * step;
-    var yy = H - pad - (p.rttMsAvg / vMax) * (H - 2 * pad);
-    return xx + "," + yy;
-  }).join(" ");
-  svg.appendChild(svgEl("polyline", { points: d, fill: "none", stroke: "#58a6ff", "stroke-width": 1.4 }));
-  return svg;
-}
-
-function renderLatency(data) {
-  var tbody = $("latency-table").querySelector("tbody");
-  clear(tbody);
-  var rows = data.latency || [];
-  if (rows.length === 0) {
-    tbody.appendChild(row([colspanCell("no uplinks configured", 5)]));
-    return;
-  }
-  rows.forEach(function (l) {
-    var rtt = td(l.rttMsAvg ? l.rttMsAvg.toFixed(2) + " ms" : "\u2013", "num");
-    var loss = td((l.lossPct || 0).toFixed(0) + " %", "num");
-    if (l.lossPct >= 50) { loss.style.color = "var(--bad)"; }
-    else if (l.lossPct > 0) { loss.style.color = "var(--warn)"; }
-    var spark = document.createElement("td");
-    spark.appendChild(sparkline(l.history || []));
-    tbody.appendChild(row([
-      td(l.label, "mono"),
-      td(l.target, "mono"),
-      rtt,
-      loss,
-      spark
-    ]));
   });
 }
 
